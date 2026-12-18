@@ -58,14 +58,19 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--envs-per-worker", type=int, default=2, help="environments in each worker process")
     p.add_argument("--eval-minutes", type=float, default=8.0, help="score on val every N minutes")
     p.add_argument("--eval-sets", default="val,sample", help="public seed sets scored at every evaluation")
-    p.add_argument("--resume", type=Path, default=None, help="run folder to continue from (uses last_model.zip)")
+    p.add_argument("--resume", type=Path, default=None, help="run folder to continue from (default: last_model.zip)")
+    p.add_argument("--resume-best", action="store_true", help="with --resume, use the lowest-J checkpoint")
     p.add_argument("--no-curriculum", action="store_true", help="all difficulties from the start")
+    p.add_argument("--curriculum-steps", type=int, default=0,
+                   help="reach the full easy/medium/hard mix after this many steps (0 = by --minutes)")
     p.add_argument("--seed", type=int, default=0)
     # PPO
     p.add_argument("--n-steps", type=int, default=256, help="steps per environment per update")
     p.add_argument("--batch-size", type=int, default=1024)
     p.add_argument("--n-epochs", type=int, default=10)
     p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--lr-end", type=float, default=None,
+                   help="learning rate at the end of --minutes, falling in a straight line (default: constant)")
     p.add_argument("--gamma", type=float, default=0.995)
     p.add_argument("--gae-lambda", type=float, default=0.95)
     p.add_argument("--ent-coef", type=float, default=0.0)
@@ -76,9 +81,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--reward-mode", choices=("jnow", "official"), default="jnow",
                    help="jnow = official J paid when earned (sums to 2 - J); official = the official reward")
     p.add_argument("--shaping-scale", type=float, default=1.0, help="0 = no warmer / colder hint")
+    p.add_argument("--hint-mode", choices=("invariant", "legacy"), default="invariant",
+                   help="invariant (v10+, use with --gamma 1) = the hint guides but cannot change the best "
+                        "feasible flight; legacy (v2-v9) = the end state of the hint counts as a prize")
     p.add_argument("--per-meter", type=float, default=0.004, help="per meter of shorter mandatory tour")
     p.add_argument("--optional-per-meter", type=float, default=0.001)
     p.add_argument("--optional-site-value", type=float, default=0.1)
+    p.add_argument("--optional-cap", type=float, default=0.0,
+                   help="smooth cap on optional distance penalty (0 = legacy, try 0.15 with site value 0.25)")
     p.add_argument("--damage-weight", type=float, default=0.5)
     p.add_argument("--altitude-weight", type=float, default=0.3)
     p.add_argument("--reserve-weight", type=float, default=0.0, help="hint cost for spending the last 15%% of battery")
@@ -88,9 +98,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--full-route", action="store_true", help="route hint through all 6 sites (v5)")
     p.add_argument("--battery-weight", type=float, default=0.5, help="hint value per unit of battery left")
     p.add_argument("--name-bonus", type=float, default=0.1, help="bonus when the served site was the selected one")
+    p.add_argument("--name-penalty", type=float, default=0.0,
+                   help="cost when a site is served while another one was selected (no extra value per site)")
     p.add_argument("--official-share", type=float, default=0.25,
                    help="share of flights on the 75 official training maps (the rest: generated maps)")
-    return p.parse_args()
+    args = p.parse_args()
+    if args.resume_best and args.resume is None:
+        p.error("--resume-best requires --resume RUN_FOLDER")
+    return args
 
 
 class Tee:
@@ -127,6 +142,12 @@ def main() -> int:
     config = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
     config["started"] = time.strftime("%Y-%m-%d %H:%M:%S")
     (out / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
+    # Copy of the exact training code next to the logs (proof of learning for the organizers).
+    code_dir = out / "code"
+    code_dir.mkdir(exist_ok=True)
+    for source in ("rl/env.py", "rl/train.py", "rl/check_env.py", "rl/agent_template/policy_numpy.py",
+                   "rl/agent_template/agent.py"):
+        shutil.copy2(ROOT / source, code_dir / Path(source).name)
 
     shaping = dict(
         reward_mode=args.reward_mode,
@@ -134,6 +155,7 @@ def main() -> int:
         per_meter=args.per_meter,
         optional_per_meter=args.optional_per_meter,
         optional_site_value=args.optional_site_value,
+        optional_cap=args.optional_cap,
         damage_weight=args.damage_weight,
         altitude_weight=args.altitude_weight,
         battery_weight=args.battery_weight,
@@ -142,7 +164,13 @@ def main() -> int:
         margin_weight=args.margin_weight,
         margin_buffer=args.margin_buffer,
         name_bonus=args.name_bonus,
+        name_penalty=args.name_penalty,
+        invariant=args.hint_mode == "invariant",
+        gamma=args.gamma,  # the invariant hint must use PPO's discount
     )
+    if args.hint_mode == "invariant" and args.gamma < 1.0:
+        log(f"WARNING: invariant hint with gamma {args.gamma}: every step alive pays (1 - gamma) x |Phi|, "
+            "so hovering earns hint points. Use --gamma 1.")
     first_mix = (1 / 3, 1 / 3, 1 / 3) if args.no_curriculum else curriculum_mix(0.0)
     n_envs = args.workers * args.envs_per_worker
     env_fns = [
@@ -157,17 +185,24 @@ def main() -> int:
     venv = VecMonitor(workers)
 
     if args.resume is not None:
-        venv = VecNormalize.load(str(args.resume / "vecnormalize.pkl"), venv)
+        model_path = args.resume / ("best_model.zip" if args.resume_best else "last_model.zip")
+        norm_path = args.resume / ("best_vecnormalize.pkl" if args.resume_best else "vecnormalize.pkl")
+        if args.resume_best and not norm_path.exists():
+            norm_path = args.resume / "vecnormalize.pkl"
+            log(f"WARNING: No best_vecnormalize.pkl in {args.resume}. Using the latest reward statistics "
+                f"from {norm_path}, which may differ from the best checkpoint.")
+        venv = VecNormalize.load(str(norm_path), venv)
         venv.training = True
         venv.gamma = args.gamma  # reward scaling must follow the (possibly new) discount
         model = PPO.load(
-            str(args.resume / "last_model.zip"),
+            str(model_path),
             env=venv,
             device="cpu",
             custom_objects={"learning_rate": args.lr, "n_steps": args.n_steps, "batch_size": args.batch_size,
-                            "n_epochs": args.n_epochs, "gamma": args.gamma, "ent_coef": args.ent_coef},
+                            "n_epochs": args.n_epochs, "gamma": args.gamma, "ent_coef": args.ent_coef,
+                            "gae_lambda": args.gae_lambda, "seed": args.seed},
         )
-        log(f"Resumed from {args.resume} at {model.num_timesteps:,} steps")
+        log(f"Resumed from {model_path} at {model.num_timesteps:,} steps")
     else:
         venv = VecNormalize(venv, norm_obs=False, norm_reward=True, gamma=args.gamma, clip_reward=10.0)
         model = PPO(
@@ -221,11 +256,19 @@ def main() -> int:
 
         def _on_rollout_end(self) -> None:
             torch.set_num_threads(args.torch_threads)  # big batches while updating the network
+            if args.lr_end is not None:  # read by SB3 just before this update
+                lr = args.lr + (args.lr_end - args.lr) * self.progress()
+                self.model.lr_schedule = lambda _, lr=lr: lr
 
         def progress(self) -> float:
             by_time = (time.time() - self.t0) / (args.minutes * 60)
             by_steps = (self.num_timesteps - self.start_steps) / args.max_steps if args.max_steps else 0.0
             return min(1.0, max(by_time, by_steps))
+
+        def curriculum_progress(self) -> float:
+            if args.curriculum_steps:
+                return min(1.0, (self.num_timesteps - self.start_steps) / args.curriculum_steps)
+            return self.progress()
 
         def _on_step(self) -> bool:
             for info, done in zip(self.locals["infos"], self.locals["dones"]):
@@ -236,7 +279,7 @@ def main() -> int:
                                         info.get("mean_speed", 0.0), info.get("mean_altitude", 0.0)))
             progress = self.progress()
             if not args.no_curriculum:
-                mix = curriculum_mix(progress)
+                mix = curriculum_mix(self.curriculum_progress())
                 if mix != self.mix:
                     self.training_env.env_method("set_difficulty_mix", mix)
                     self.mix = mix
@@ -309,7 +352,9 @@ def main() -> int:
                 self.best_j = summary["mean_J"]
                 shutil.copytree(agent_dir, out / "best_agent", dirs_exist_ok=True)
                 self.model.save(str(out / "best_model.zip"))
-                best_file.write_text(json.dumps({"tag": tag, **record}, indent=2), encoding="utf-8")
+                self.training_env.save(str(out / "best_vecnormalize.pkl"))
+                best = {"tag": tag, "eval_sets": args.eval_sets, "maps": len(seeds), **record}
+                best_file.write_text(json.dumps(best, indent=2), encoding="utf-8")
                 (out / "best_agent" / "val_rows.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
             for key, value in summary.items():
                 if isinstance(value, (int, float)):

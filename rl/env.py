@@ -6,15 +6,17 @@ The official V2 environment (DroneRescueTrainingV2Env) with three training-only 
    After every step we ask the official scorer: "if the flight ended right now, what would J be?"
    The reward is how much that number improved during the step. So serving a mandatory site pays
    at once, becoming feasible (both mandatory sites) pays at once, and losing feasibility (crash or
-   empty battery after both mandatory sites) costs at once. The total over a flight is exactly
-   2.0 - J (2.0 = J before anything is served), so the policy still minimizes the official J.
+   empty battery after both mandatory sites) costs at once. The undiscounted base reward totals
+   2.0 - J over a flight. Discounting and the hints below can change what PPO optimizes.
    Why: the official training reward pays most of J in one lump at the end of the flight, where
    the discount hides it, while a crash is punished immediately. Our first policies learned to
    avoid crashes at any price: 1 m/s, 0.1 m altitude, one site served (rl/diagnose.py, 03:20).
 
 2. A "warmer / colder" hint (potential-based shaping). Phi(state), higher is better:
    * the remaining tour through the unserved mandatory sites (shorter is better, best order);
-   * after both mandatory sites: the distance to the nearest unserved optional site;
+   * distance to the nearest unserved optional site after both mandatory deliveries.
+     A positive optional_cap limits this penalty in reward units. Set it below optional_site_value
+     so switching to a distant next site cannot cancel the bonus for the delivery just made.
    * a small value for every optional site not served yet;
    * damage (more is worse);
    * altitude (higher is better, up to the 25 m ceiling: most buildings are lower than that);
@@ -27,9 +29,23 @@ The official V2 environment (DroneRescueTrainingV2Env) with three training-only 
      the margin constant (no cost); flying fast with too little battery costs at once;
    * battery left (from v4): before feasibility the "J now" reward ignores energy, and an empty battery
      only hurts much later; v3 wasted battery climbing up and down and 20% of flights ran dry.
-   The extra reward is Phi(after) - Phi(before): it adds up to Phi(end) - Phi(start), so a loop
-   earns nothing and it cannot be farmed. Sites marked "failed" after a crash still count as
-   not served, so crashing never pays. Phi does not depend on the site the network selects.
+   Legacy mode (v2-v9): the extra reward is Phi(after) - Phi(before). It adds up to
+   Phi(end) - Phi(start), so a loop earns nothing, but the END state still counts: PPO maximized
+   "2 - J + Phi(end)". Phi(end) pays 0.25 per optional site served (+0.1 name bonus), about 5x the
+   real J value (~0.067), and ignores an empty battery, so v7 traded feasibility for sites
+   (step 13.3M -> 17.0M: hint +0.07, sites 3.8 -> 4.2, feasible 88% -> 73%, J 0.54 -> 0.65).
+   Invariant mode (from v10, after Ng et al. 1999): the extra reward is gamma * Phi(after) - Phi(before).
+   When a flight ends FEASIBLE (both mandatory sites, no hard failure), Phi(end) = 0: the hint is paid
+   back, and the discounted total is -Phi(start) for every feasible flight. So among feasible
+   flights the hint still says "warmer / colder" at each step but cannot change which one is best:
+   only the real J decides (optional sites, battery, time, distance). A failed or infeasible flight
+   keeps Phi(end) <= 0 (no payback): with a payback for every ending, a young policy learned to fly
+   off the map within 3 minutes (the payback is +2 at once, before the critic can predict it).
+   Phi is never positive (battery and altitude count what is missing), so no ending earns extra.
+   gamma must be PPO's gamma (rl/train.py passes it). v10 uses gamma = 1: with gamma < 1 and Phi < 0,
+   every step alive pays (1 - gamma) |Phi|, so hovering without delivering would earn up to ~1.8.
+   gamma = 1 also lets PPO see a late empty battery at full size (0.995 shrank it ~7x at 40 s).
+   Phi does not depend on the selected site.
 
 3. Many maps: besides the 75 official training maps, the official generator builds maps from random
    seeds (100,000 and up; val and sample seeds are 4000-9209), so the policy cannot memorize maps.
@@ -78,6 +94,7 @@ _DRONE = DroneConfig()  # official battery constants (same values as configs/pub
 _INFO_KEYS = (
     "base_reward",
     "shaping_reward",
+    "name_reward",
     "training_score",
     "feasible",
     "episode_status",
@@ -111,6 +128,19 @@ class Shaping:
     margin_buffer: float = 0.08         # survival margin below which the margin cost applies
     full_route: bool = False            # v5: the route hint goes on through all optional sites (see route_length)
     name_bonus: float = 0.1             # when a site is served while the network has it selected
+    optional_cap: float = 0.0           # nearest optional distance penalty only. 0 keeps the linear hint
+    invariant: bool = False             # v10: gamma * Phi(after) - Phi(before), Phi = 0 at the end
+    gamma: float = 1.0                  # invariant mode only: must equal PPO's gamma
+    name_penalty: float = 0.0           # v10: cost when a site is served while the network selected another
+                                        # (0 when it names its sites: unlike name_bonus, no extra value per site)
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.optional_cap) or self.optional_cap < 0.0:
+            raise ValueError("optional_cap must be finite and non-negative")
+        if not 0.0 < self.gamma <= 1.0:
+            raise ValueError("gamma must be in (0, 1]")
+        if self.name_penalty < 0.0 or self.name_bonus < 0.0:
+            raise ValueError("name_bonus and name_penalty must be non-negative")
 
 
 def tour_length(points: Sequence[tuple[float, float]]) -> float:
@@ -174,7 +204,11 @@ def potential(observation: Mapping[str, Any], shaping: Shaping) -> float:
     else:
         phi = -shaping.per_meter * tour_length(mandatory)
         if not mandatory and optional:
-            phi -= shaping.optional_per_meter * min(math.hypot(px, py) for px, py in optional)
+            penalty = shaping.optional_per_meter * min(math.hypot(px, py) for px, py in optional)
+            if shaping.optional_cap > 0.0:
+                # Keep the local slope near a site and limit the jump when the nearest site changes.
+                penalty = shaping.optional_cap * math.tanh(penalty / shaping.optional_cap)
+            phi -= penalty
     phi -= shaping.optional_site_value * len(optional)
     drone = observation["drone"]
     damage = drone["damage"]
@@ -182,14 +216,46 @@ def potential(observation: Mapping[str, Any], shaping: Shaping) -> float:
         float(damage["body"]) + (float(damage["front"]) + float(damage["side"]) + float(damage["rear"])) / 3.0
     )
     battery = float(drone["battery"])
-    phi += shaping.battery_weight * battery
+    # Battery and altitude count what is missing, so Phi is never positive (only differences matter
+    # in legacy mode; in invariant mode no ending can earn extra).
+    phi -= shaping.battery_weight * (1.0 - battery)
     if shaping.reserve_weight:
         phi -= shaping.reserve_weight * max(0.0, shaping.battery_reserve - battery) / shaping.battery_reserve
     if shaping.margin_weight:
         phi -= shaping.margin_weight * max(0.0, shaping.margin_buffer - survival_margin(observation)) / shaping.margin_buffer
     altitude = min(max(float(drone["position"][2]), 0.0), shaping.altitude_cap)
-    phi += shaping.altitude_weight * altitude / shaping.altitude_cap
+    phi -= shaping.altitude_weight * (1.0 - altitude / shaping.altitude_cap)
     return phi
+
+
+def hint_reward(
+    shaping: Shaping,
+    phi_before: float,
+    raw_after: Mapping[str, Any],
+    done: bool,
+    feasible: bool,
+    newly_served: set[int],
+    selected: Any,
+) -> tuple[float, float, float]:
+    """The hint for one step: (potential part, name part, Phi to remember for the next step).
+
+    Legacy: Phi(after) - Phi(before). Invariant: gamma * Phi(after) - Phi(before); a flight that ends
+    feasible gets Phi(end) = 0 (discounted total = -Phi(start) for every feasible flight), any other
+    ending keeps Phi(end) <= 0."""
+    if shaping.invariant:
+        if not done:
+            phi_after = potential(raw_after, shaping)
+        elif feasible:
+            phi_after = 0.0
+        else:
+            phi_after = min(0.0, potential(raw_after, shaping))
+        part = shaping.gamma * phi_after - phi_before
+    else:
+        phi_after = potential(raw_after, shaping)
+        part = phi_after - phi_before
+    named = 1 if selected in newly_served else 0
+    name = shaping.name_bonus * named - shaping.name_penalty * (len(newly_served) - named)
+    return shaping.scale * part, shaping.scale * name, phi_after
 
 
 def survival_margin(observation: Mapping[str, Any]) -> float:
@@ -302,14 +368,14 @@ class ShapedRescueEnv(gym.Wrapper):
         else:
             base_reward = float(official_reward)
 
-        phi = potential(raw, self.shaping)
-        extra = self.shaping.scale * (phi - self._phi)
-        self._phi = phi
         served = _served_ids(raw)
-        if info.get("policy_task_id") in served - self._served:
-            # "Name your delivery": the network had selected the site it just served. Each site can
-            # be served once, and the bonus is the same for every site: it does not change the route.
-            extra += self.shaping.scale * self.shaping.name_bonus
+        newly_served = served - self._served
+        selected = info.get("policy_task_id")
+        # "Name your delivery": did the network have the site it just served selected?
+        feasible = done and bool(info.get("feasible", False))
+        part, name, self._phi = hint_reward(self.shaping, self._phi, raw, done, feasible, newly_served, selected)
+        extra = part + name
+        if selected in newly_served:
             self._named += 1
         self._served = served
         self._shaping_return += extra
@@ -320,6 +386,7 @@ class ShapedRescueEnv(gym.Wrapper):
         self._altitude_sum += float(drone["position"][2])
         info["base_reward"] = float(base_reward)
         info["shaping_reward"] = float(extra)
+        info["name_reward"] = float(name)
         if done:
             deliveries = raw["mission"]["deliveries"]
             info["n_served"] = sum(1 for task in deliveries if task["status"] == "served")

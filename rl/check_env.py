@@ -3,9 +3,13 @@
     .venv/Scripts/python rl/check_env.py
 
 Part A feeds hand-made situations to potential() and checks each rule of the hint.
+Part A2 checks the fixed hint (from v10, "invariant" mode): whatever the flight does, its discounted
+hint total is the same number (-Phi(start)), so the hint can guide learning but never change which
+flight is best. Only the real J decides.
 Part B flies random-action flights on the real simulator (official and generated maps) and checks:
-  * the "J now" reward adds up to exactly 2.0 - J (so the policy still minimizes the official J),
-  * the hint adds up to Phi(end) - Phi(start) plus the name bonuses (nothing can be farmed),
+  * the undiscounted "J now" base reward adds up to exactly 2.0 - J,
+  * legacy mode: the hint adds up to Phi(end) - Phi(start) (plus the name terms),
+  * invariant mode: the discounted hint adds up to exactly -Phi(start) (plus the name terms),
   * the time limit ends as "terminated", and every input stays in [-1, 1].
 Part C checks that the submission code (official adapter + policy_numpy.extra_features) builds
 exactly the same network input as training, step by step.
@@ -25,7 +29,7 @@ if str(ROOT) not in sys.path:
 
 import numpy as np  # noqa: E402
 
-from rl.env import INPUTS, Shaping, make_env, potential, survival_margin, tour_length  # noqa: E402
+from rl.env import INPUTS, Shaping, hint_reward, make_env, potential, survival_margin, tour_length  # noqa: E402
 from policy_numpy import extra_features  # noqa: E402  (rl.env put rl/agent_template on the path)
 from rescue_run.env.training_v2_adapter import TrainingV2ActionAdapter  # noqa: E402
 
@@ -77,6 +81,13 @@ def part_a() -> bool:
     near_1 = ((4.9, 0.0), (120.0, 0.0), (60.0, 0.0), (130.0, 0.0), (140.0, 0.0), (150.0, 0.0))
     served_1 = ("served",) + ("pending",) * 5
     served_3 = ("pending", "pending", "served", "pending", "pending", "pending")
+    # Isolate the change in reward when a delivery moves the nearest optional site from 5 to 100 m.
+    linear = Shaping(optional_per_meter=0.004, optional_site_value=0.25)
+    capped = Shaping(optional_per_meter=0.004, optional_site_value=0.25, optional_cap=0.15)
+    positions = _P[:4] + ((5.0, 0.0), (100.0, 0.0))
+    before = situation(positions, ("served",) * 4 + ("pending",) * 2)
+    after = situation(positions, ("served",) * 5 + ("pending",))
+    closer = situation(positions[:5] + ((90.0, 0.0),), ("served",) * 5 + ("pending",))
     checks = [
         ("Flying toward the mandatory sites is better (10 m east)", p(moved(10)) > p(moved(0))),
         ("10 m closer earns exactly 10 x per_meter", math.isclose(p(moved(10)) - p(moved(0)), 10 * S.per_meter)),
@@ -85,6 +96,14 @@ def part_a() -> bool:
         ("The best order is used (site 30 m behind + site 40 m ahead: tour = 100 m, not 110 m)",
          math.isclose(tour_length([(-30.0, 0.0), (40.0, 0.0)]), 100.0)),
         ("Serving an optional site pays", p(situation(status=served_3)) > p(situation())),
+        ("Zero cap preserves the old optional reward of 0.25 - 0.004 x 95 = -0.13",
+         math.isclose(potential(after, linear) - potential(before, linear), -0.13)),
+        ("With the cap, a distant next site cannot wipe out the delivery bonus",
+         potential(after, capped) - potential(before, capped) >= capped.optional_site_value - capped.optional_cap),
+        ("The capped hint still rewards getting closer to a distant optional site",
+         potential(closer, capped) > potential(after, capped)),
+        ("The cap leaves mandatory routing unchanged",
+         potential(situation(), capped) == potential(situation(), linear)),
         ("Flying higher is better (5 m -> 20 m)", p(situation(altitude=20.0)) > p(situation(altitude=5.0))),
         ("No altitude reward above the 25 m ceiling", p(situation(altitude=30.0)) == p(situation(altitude=25.0))),
         ("A crash (all sites marked failed, damaged) never pays",
@@ -125,9 +144,86 @@ def part_a() -> bool:
     return all(ok for _, ok in checks)
 
 
-def part_b_and_c(flights=((1000, "easy"), (1001, "easy"), (None, "medium"), (None, "hard"))) -> bool:
-    print("\nPart B + C: random-action flights on the real simulator")
-    env = make_env("train", rank=0, seed=0, difficulty_mix=(1, 1, 1), official_share=0.0, battery_weight=0.5)
+# The hint of the fresh v10 run (keep in step with the v10 command in CLAUDE.md). gamma = 1: with
+# gamma < 1 and Phi < 0 every step alive pays (1 - gamma) |Phi|, so hovering without delivering
+# anything would earn up to ~1.8 (gamma 0.999), as much as trying and failing.
+V10 = dict(invariant=True, gamma=1.0, full_route=True, per_meter=0.004, optional_per_meter=0.004,
+           optional_site_value=0.1, battery_weight=0.25, name_bonus=0.0, name_penalty=0.02)
+
+
+def discounted_hint(shaping: Shaping, states, feasible: bool) -> float:
+    """Discounted hint total of a made-up flight (raw observations; the last one ends the flight)."""
+    phi = potential(states[0], shaping)
+    total = 0.0
+    for t, obs in enumerate(states[1:]):
+        part, _, phi = hint_reward(shaping, phi, obs, t == len(states) - 2, feasible, set(), None)
+        total += shaping.gamma ** t * part
+    return total
+
+
+def part_a2() -> bool:
+    V = Shaping(**V10)
+    L = Shaping(**{**V10, "invariant": False})
+    both = ("served", "served") + ("pending",) * 4
+    # Two different feasible flights from the same start: the second one also serves optional site 3
+    # (the one 60 m away) and ends lower, with less battery.
+    feasible_1 = [moved(0), moved(10), situation(_P, both, altitude=20.0, battery=0.70)]
+    feasible_2 = [moved(0), moved(10), situation(_P, both, altitude=20.0, battery=0.70),
+                  situation(_P, both[:2] + ("served",) + both[3:], altitude=12.0, battery=0.55)]
+    crash = [moved(0), situation(damage=0.3, battery=0.79), situation(status=("failed",) * 6, damage=1.0, battery=0.78)]
+    early_exit = [moved(0), moved(1)]  # flies off the map at the first step
+    # The problem found in v7: an optional delivery while the next optional site is 95 m further away.
+    positions = _P[:4] + ((5.0, 0.0), (100.0, 0.0))
+    before = situation(positions, ("served",) * 4 + ("pending",) * 2)
+    after = situation(positions, ("served",) * 5 + ("pending",))
+    phi_before = potential(before, V)
+    serve_part, _, _ = hint_reward(V, phi_before, after, False, False, {5}, None)
+    end_part, _, end_phi = hint_reward(V, phi_before, after, True, True, set(), None)
+    fail_part, _, _ = hint_reward(V, phi_before, after, True, False, set(), None)
+    _, named_part, _ = hint_reward(V, phi_before, after, False, False, {5}, 5)
+    _, unnamed_part, _ = hint_reward(V, phi_before, after, False, False, {5}, 6)
+    legacy_part, _, _ = hint_reward(L, phi_before, after, False, False, set(), None)
+    start = -potential(moved(0), V)
+    samples = [moved(0), before, after, situation(altitude=30.0, battery=1.0), situation(status=("served",) * 6,
+               altitude=25.0, battery=1.0), situation(status=("failed",) * 6, damage=1.0, battery=0.0, altitude=0.0)]
+    checks = [
+        ("Phi is never positive (so no flight can earn a payback by ending early)",
+         max(potential(s, V) for s in samples) <= 0.0),
+        ("A feasible flight's discounted hint total is exactly -Phi(start)",
+         math.isclose(discounted_hint(V, feasible_1, True), start, abs_tol=1e-12)),
+        ("Another feasible flight (one more optional site, lower, less battery) gets the same total: "
+         "among feasible flights only J decides",
+         math.isclose(discounted_hint(V, feasible_2, True), start, abs_tol=1e-12)),
+        ("A crash gets less hint than any feasible flight",
+         discounted_hint(V, crash, False) < start - 1.0),
+        ("Flying off the map at once earns about nothing (no payback for ending early)",
+         abs(discounted_hint(V, early_exit, False)) < 0.01),
+        ("Hovering 1,200 steps without becoming feasible earns no hint (no bonus for just staying alive)",
+         math.isclose(discounted_hint(V, [moved(0)] * 1201, False), 0.0, abs_tol=1e-9)),
+        ("A feasible end pays back the potential (the end state itself earns no hint)",
+         math.isclose(end_part, -phi_before, abs_tol=1e-12) and end_phi == 0.0),
+        ("A failed or infeasible end pays nothing back",
+         math.isclose(fail_part, V.gamma * potential(after, V) - phi_before, abs_tol=1e-12)),
+        ("An optional delivery with the next site 95 m away gets a positive hint at once (no jump)",
+         serve_part > 0.0),
+        ("Name terms: serving the selected site costs nothing", named_part == 0.0),
+        ("Name terms: serving a site the network did not select costs name_penalty",
+         math.isclose(unnamed_part, -V.name_penalty)),
+        ("Legacy mode is unchanged: Phi(after) - Phi(before)",
+         math.isclose(legacy_part, potential(after, L) - phi_before, abs_tol=1e-12)),
+    ]
+    print("\nPart A2: the fixed hint guides learning but can never change which flight is best")
+    for text, ok in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {text}")
+    print(f"  For scale: that optional delivery now earns {serve_part:+.4f} at once "
+          f"(v7 nearest-site hint, 0.004/m and 0.25 per site: -0.13)")
+    return all(ok for _, ok in checks)
+
+
+def part_b_and_c(shaping: dict, title: str,
+                 flights=((1000, "easy"), (1001, "easy"), (None, "medium"), (None, "hard"))) -> bool:
+    print(f"\nPart B + C ({title}): random-action flights on the real simulator")
+    env = make_env("train", rank=0, seed=0, difficulty_mix=(1, 1, 1), official_share=0.0, **shaping)
     rng = np.random.default_rng(0)
     print(f"  {'Map':>8} | {'End':<16} | {'Served':>6} | {'J':>6} | {'J-now sum':>9} | {'Hint sum':>8} | "
           f"{'Inputs':>6} | {'Same as submission':>18} | {'Steps/s':>7}")
@@ -140,8 +236,7 @@ def part_b_and_c(flights=((1000, "easy"), (1001, "easy"), (None, "medium"), (Non
         action = np.zeros(10, dtype=np.float32)
         captured: list[np.ndarray] = []
         adapter = TrainingV2ActionAdapter(lambda vector: (captured.append(vector), action)[1], {})
-        base_sum = hint_sum = 0.0
-        named = 0
+        base_sum = hint_sum = name_sum = discounted = 0.0
         same = True
         in_range = True
         steps = 0
@@ -157,29 +252,41 @@ def part_b_and_c(flights=((1000, "easy"), (1001, "easy"), (None, "medium"), (Non
             in_range = in_range and bool(np.all(np.abs(observation) <= 1.0))
             base_sum += info["base_reward"]
             hint_sum += info["shaping_reward"]
+            name_sum += info["name_reward"]
+            discounted += env.shaping.gamma ** steps * (info["shaping_reward"] - info["name_reward"])
             all_ok = all_ok and math.isclose(reward, info["base_reward"] + info["shaping_reward"], abs_tol=1e-9)
             steps += 1
             done = terminated or truncated
         rate = steps / max(time.time() - t0, 1e-9)
-        named = info["n_named"]
         phi_end = potential(env.unwrapped._obs, env.shaping)
         j = info["training_score"]
         ok_base = math.isclose(base_sum, 2.0 - j, abs_tol=1e-6)
-        ok_hint = math.isclose(hint_sum, env.shaping.scale * (phi_end - phi_start + named * env.shaping.name_bonus),
-                               abs_tol=1e-6)
+        if env.shaping.invariant:
+            shown = discounted
+            kept = 0.0 if info["feasible"] else env.shaping.gamma ** steps * min(0.0, phi_end)
+            ok_hint = math.isclose(discounted, env.shaping.scale * (kept - phi_start), abs_tol=1e-6)
+            why = "discounted hint sum is not -Phi(start) (feasible) / gamma^T Phi(end) - Phi(start) (not)"
+        else:
+            shown = hint_sum
+            ok_hint = math.isclose(hint_sum - name_sum, env.shaping.scale * (phi_end - phi_start), abs_tol=1e-6)
+            why = "hint sum is not Phi(end)-Phi(start)"
         all_ok = all_ok and ok_base and ok_hint and same and in_range and not truncated
         label = f"{info['map_seed']}"
         print(f"  {label:>8} | {info['episode_status']:<16} | {info['n_served']:>6} | {j:6.3f} | {base_sum:9.4f} | "
-              f"{hint_sum:8.4f} | {'OK' if in_range else 'OUT':>6} | {'YES' if same else 'NO':>18} | {rate:7.0f}"
+              f"{shown:8.4f} | {'OK' if in_range else 'OUT':>6} | {'YES' if same else 'NO':>18} | {rate:7.0f}"
               f"{'' if ok_base else '  <- J-now sum is not 2 - J!'}"
-              f"{'' if ok_hint else '  <- hint sum is not Phi(end)-Phi(start)!'}")
+              f"{'' if ok_hint else f'  <- {why}!'}")
     env.close()
-    print(f"  All flights: J-now reward = 2 - J, hint = Phi(end) - Phi(start), inputs in [-1, 1], "
+    rule = ("discounted hint = -Phi(start) if feasible, else gamma^T Phi(end) - Phi(start)"
+            if env.shaping.invariant else "hint = Phi(end) - Phi(start)")
+    print(f"  All flights: J-now reward = 2 - J, {rule}, inputs in [-1, 1], "
           f"submission input identical: {'PASS' if all_ok else 'FAIL'}")
     return all_ok
 
 
 if __name__ == "__main__":
-    ok = part_a() & part_b_and_c()
+    ok = part_a() & part_a2()
+    ok &= part_b_and_c(dict(battery_weight=0.5), "legacy hint", flights=((1000, "easy"), (None, "hard")))
+    ok &= part_b_and_c(V10, "fixed hint, v10 settings")
     print("\nREWARD + INPUT CHECK:", "PASSED" if ok else "FAILED")
     raise SystemExit(0 if ok else 1)
