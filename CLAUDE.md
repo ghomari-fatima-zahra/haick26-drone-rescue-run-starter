@@ -72,6 +72,8 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - rnn1 fresh_select: 1.65M steps 0.3749 (z -5.6 vs v8), 3.2M steps 0.2807 (z -8.8 vs v8, z -2.9 vs 1.65M).
 - **v9** = rnn1 step 1,649,664: official sample 0.2648 (96%), ZIP dist/rescue_run_v9.zip.
 - **v10** = rnn1 step 3,216,384: fresh_check 0.2761 vs v9 0.4115 (z -4.19, 33 better / 8 worse; hard 0.425 vs 0.666), official sample 0.3490 (92%; 5000 battery, 6006 time limit) on the exact ZIP. **dist/submission.zip = v10** (recommended upload). Decide by the 600 fresh maps, not by the 25 sample maps (one failure = 0.07).
+- Board (user, 19:10): v9 0.202 (89.90 points), v10 0.2408 (87.96): the board's few maps are noisy (one failure ~0.07).
+- **v11** = rnn1 step 5,861,376 (19:35): fresh_select 0.2591 (vs v10 -0.022), fresh_check 0.2473 vs v10 0.2761 (-0.029, z -1.08, 14 better / 10 worse; hard 0.362), **official sample 0.1796, 25/25 feasible** on the exact ZIP. **dist/submission.zip = v11.**
 - promote.py now writes rl2 compliance notes (rnn_notes). Next candidate must beat the current upload on fresh_select AND fresh_check (paired), then the official check on the exact ZIP.
 
 ## Status (2026-12-18 18:20): new road = recurrent agent from zero (rnn1)
