@@ -45,7 +45,16 @@ def eval_seeds(names: str = "val") -> list[tuple[int, str]]:
         sys.path.insert(0, str(ROOT))
     import evaluate_local as ev
 
-    return [pair for name in names.split(",") for pair in ev.public_seeds(name.strip())]
+    pairs: list[tuple[int, str]] = []
+    for name in (n.strip() for n in names.split(",")):
+        pairs += HOLDOUT if name == "holdout" else ev.public_seeds(name)
+    return pairs
+
+
+# Our own held-out maps: official generator, seeds never used for training (training uses the 75 train
+# seeds and random seeds >= 100,000) nor for choosing checkpoints. Used only for the final choice.
+HOLDOUT = ([(20000 + i, "easy") for i in range(20)] + [(21000 + i, "medium") for i in range(20)]
+           + [(22000 + i, "hard") for i in range(20)])
 
 
 def val_seeds() -> list[tuple[int, str]]:
