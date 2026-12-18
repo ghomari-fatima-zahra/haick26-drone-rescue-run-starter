@@ -71,14 +71,18 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--log-std-init", type=float, default=-0.5)
     p.add_argument("--hidden", type=int, default=256)
     p.add_argument("--torch-threads", type=int, default=8, help="PyTorch threads for network updates")
-    # Extra reward (see rl/env.py)
-    p.add_argument("--shaping-scale", type=float, default=1.0, help="0 = pure official reward")
-    p.add_argument("--per-meter", type=float, default=0.0015)
-    p.add_argument("--optional-offset", type=float, default=30.0)
-    p.add_argument("--site-value", type=float, default=0.5)
-    p.add_argument("--mandatory-site-value", type=float, default=1.0)
-    p.add_argument("--damage-weight", type=float, default=1.0)
-    p.add_argument("--name-bonus", type=float, default=0.0, help="bonus when the served site was the selected one")
+    # Training reward (see rl/env.py)
+    p.add_argument("--reward-mode", choices=("jnow", "official"), default="jnow",
+                   help="jnow = official J paid when earned (sums to 2 - J); official = the official reward")
+    p.add_argument("--shaping-scale", type=float, default=1.0, help="0 = no warmer / colder hint")
+    p.add_argument("--per-meter", type=float, default=0.004, help="per meter of shorter mandatory tour")
+    p.add_argument("--optional-per-meter", type=float, default=0.001)
+    p.add_argument("--optional-site-value", type=float, default=0.1)
+    p.add_argument("--damage-weight", type=float, default=0.5)
+    p.add_argument("--altitude-weight", type=float, default=0.3)
+    p.add_argument("--name-bonus", type=float, default=0.1, help="bonus when the served site was the selected one")
+    p.add_argument("--official-share", type=float, default=0.25,
+                   help="share of flights on the 75 official training maps (the rest: generated maps)")
     return p.parse_args()
 
 
@@ -118,18 +122,20 @@ def main() -> int:
     (out / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
 
     shaping = dict(
+        reward_mode=args.reward_mode,
         scale=args.shaping_scale,
         per_meter=args.per_meter,
-        optional_offset=args.optional_offset,
-        site_value=args.site_value,
-        mandatory_site_value=args.mandatory_site_value,
+        optional_per_meter=args.optional_per_meter,
+        optional_site_value=args.optional_site_value,
         damage_weight=args.damage_weight,
+        altitude_weight=args.altitude_weight,
         name_bonus=args.name_bonus,
     )
     first_mix = (1 / 3, 1 / 3, 1 / 3) if args.no_curriculum else curriculum_mix(0.0)
     n_envs = args.workers * args.envs_per_worker
     env_fns = [
-        partial(make_env, "train", rank=i, seed=args.seed, difficulty_mix=first_mix, **shaping)
+        partial(make_env, "train", rank=i, seed=args.seed, difficulty_mix=first_mix,
+                official_share=args.official_share, **shaping)
         for i in range(n_envs)
     ]
     log(f"Starting {args.workers} worker processes x {args.envs_per_worker} environments (training + scoring) ...")
@@ -213,7 +219,8 @@ def main() -> int:
                 if done and "training_score" in info:
                     self.recent.append((info["training_score"], info["feasible"], info.get("n_served", 0),
                                         info.get("difficulty", "?"), info.get("episode_status", "?"),
-                                        info.get("n_named", 0)))
+                                        info.get("n_named", 0), info.get("n_mandatory_served", 0),
+                                        info.get("mean_speed", 0.0), info.get("mean_altitude", 0.0)))
             progress = self.progress()
             if not args.no_curriculum:
                 mix = curriculum_mix(progress)
@@ -244,12 +251,16 @@ def main() -> int:
                 feasible = np.mean([r[1] for r in rows])
                 served = np.mean([r[2] for r in rows])
                 named = sum(r[5] for r in rows) / max(1, sum(r[2] for r in rows))
+                mandatory = np.mean([r[6] for r in rows])
+                speed = np.mean([r[7] for r in rows])
+                altitude = np.mean([r[8] for r in rows])
                 statuses: dict[str, int] = {}
                 for r in rows[-100:]:
                     statuses[r[4]] = statuses.get(r[4], 0) + 1
                 ends = ", ".join(f"{k} {v}" for k, v in sorted(statuses.items(), key=lambda kv: -kv[1]))
-                text = (f"train J {j:.3f} | feasible {feasible:.0%} | sites served {served:.2f}/6 "
-                        f"(named {named:.0%}) | last 100 flights ended: {ends}")
+                text = (f"train J {j:.3f} | feasible {feasible:.0%} | mandatory {mandatory:.2f}/2 | "
+                        f"sites {served:.2f}/6 (named {named:.0%}) | {speed:.1f} m/s at {altitude:.1f} m | "
+                        f"last 100 ended: {ends}")
             else:
                 text = "no finished flight yet"
             log(f"{self.num_timesteps:>11,} steps | {rate:,.0f} steps/s | {elapsed / 60:5.1f} min | {text}")

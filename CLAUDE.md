@@ -29,8 +29,8 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - Explain every change in simple English in 3 lines: the user is a beginner, and English is not their first language.
 
 ## Our RL code (`rl/`)
-- `rl/env.py`: official V2 env + potential-based reward shaping (distance to the nearest unserved site, mandatory first and optional +30 m, independent of the selection; value of unserved sites; damage; optional name bonus) + difficulty mix. Official reward still sums to -J; shaping sums to Phi(end) - Phi(start), so it cannot be farmed. Training only.
-- `rl/check_env.py`: Step 3 check (hand-made situations + random flights). No scripted pilot anywhere.
+- `rl/env.py` (v3): official V2 env + **"J now" reward** (official J if the flight ended now; reward = its improvement each step; sums to exactly 2 - J) + potential hint (shortest tour through unserved mandatory sites 0.004/m, then nearest optional 0.001/m, 0.1 per optional site, damage 0.5, altitude 0.3 up to 25 m) + name bonus 0.1 + **generated maps** (random seeds 100,000+, 25% official train maps) + 3 extra inputs (own altitude, x, y; `rl/agent_template/policy_numpy.extra_features`, shared with the submission). `rl/check_env.py` checks all of it, including that the submission builds the identical input. `rl/diagnose.py <agent_dir>` prints what a policy does per flight (speed, altitude, sites, bumps).
+- `rl/check_env.py`: hand-made situations + random flights (J-now sum = 2 - J, hint sum = Phi(end) - Phi(start), submission input identical). No scripted pilot anywhere.
 - `rl/train.py`: SB3 PPO (MlpPolicy 256x256 Tanh, gamma 0.995, VecNormalize reward only). Curriculum easy -> all. Scores on the 30 val maps every `--eval-minutes` with the official evaluate_one; keeps `<out>/best_agent/`. Logs: config.json, progress.csv, eval.csv, train.log (compliance proof).
 - `rl/worker.py` + `rl/vec.py`: light worker processes (no torch, 1 BLAS thread) that both train and score. Free RAM is only ~2 GB on this laptop.
 - `rl/agent_template/`: the submission code (`agent.py` + `policy_numpy.py`, pure NumPy forward of the actor, then the official adapter). `rl/export.py` checks NumPy == SB3 (about 1e-8).
@@ -44,9 +44,9 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - Package: `.venv/Scripts/python rl/promote.py runs/<name>/best_agent --name vN`, then the printed official `evaluate_local.py` check on the extracted folder.
 
 ## Status
-- Ready to upload: `dist/submission.zip` = runs/v2 step 2,203,856, val J 1.855, 0% feasible (a "safety" entry; placeholder is 2.0). Not confirmed uploaded yet.
-- Known problem (v1, 860 k steps): the policy is too careful: 1-3 m/s, about 0.5 m altitude, 1 site served, all TIME_LIMIT. Cause: immediate crash penalties vs the end-of-flight infeasibility penalty hidden by gamma 0.995.
-- v2 running since 02:46 (resumed from v1): gamma 0.998, per-meter 0.003, name bonus 0.1, all difficulties, 16 workers x 2 envs = about 2,000 steps/s.
+- Submitted v1 (runs/v2 step 2,203,856): official sample J 1.928, 0/25 feasible. The user reported a bad board score.
+- Diagnosis (rl/diagnose.py, 03:20): v1/v2 flew at 1 m/s, 0.1 m altitude, served the nearest site, then stalled; half the battery unused. Cause: the official training reward pays the infeasible penalty as one lump at the end (hidden by the discount) while crashes cost at once -> "never move, never crash". Ground level is also the worst altitude (every building blocks it).
+- Facts: altitude is clamped to 0-25 m with no penalty; holding climb at the ceiling costs no battery (tested); climbing 5 -> 25 m costs about 0.2 battery. Buildings taller than 25 m: 15% easy, 26% medium, 41% hard. Feasible = both mandatory served + no hard failure (TIME_LIMIT is fine).
+- v3 (started 03:23, runs/v3): fresh PPO, J-now reward + new hint + generated maps + 115 inputs, gamma 0.995, curriculum, 120 min.
 - Speed lessons: one BLAS thread per process (OMP/OPENBLAS_NUM_THREADS=1) gave 4x; 2 envs per worker gave 2.6x (Windows pipes are slow); the collision pre-filter is exact (identical flights).
-- Next step: promote the best checkpoint to the v1 ZIP as soon as val J is clearly below 2 with some feasible maps; keep training.
-- Open questions for organizers: deadline and time zone, submissions per day, whether the 50 s limit includes simulator time, whether imitation of a scripted expert counts as "learned", whether the deleted `train/` kit may still be used.
+- Open questions for organizers: deadline and time zone, submissions per day, whether the 50 s limit includes simulator time, whether the deleted `train/` kit may still be used.

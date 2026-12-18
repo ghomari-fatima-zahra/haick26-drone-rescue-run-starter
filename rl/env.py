@@ -1,94 +1,142 @@
-"""Training environment for our PPO policy: the official V2 environment + a "warmer / colder" reward.
+"""Training environment for our PPO policy (training only: the submission never imports this file).
 
-Training only. The submission never imports this file.
+The official V2 environment (DroneRescueTrainingV2Env) with three training-only changes:
 
-Why: the official reward (DroneRescueTrainingV2Env) adds up to exactly -J over a flight, but it
-arrives late. A beginner drone almost never reaches a 5 m site circle, so PPO has almost nothing to
-learn from. We add potential-based reward shaping:
+1. "J now" reward: the official score, paid at the right moment.
+   After every step we ask the official scorer: "if the flight ended right now, what would J be?"
+   The reward is how much that number improved during the step. So serving a mandatory site pays
+   at once, becoming feasible (both mandatory sites) pays at once, and losing feasibility (crash or
+   empty battery after both mandatory sites) costs at once. The total over a flight is exactly
+   2.0 - J (2.0 = J before anything is served), so the policy still minimizes the official J.
+   Why: the official training reward pays most of J in one lump at the end of the flight, where
+   the discount hides it, while a crash is punished immediately. Our first policies learned to
+   avoid crashes at any price: 1 m/s, 0.1 m altitude, one site served (rl/diagnose.py, 03:20).
 
-    reward = official reward + scale * (Phi(after the step) - Phi(before the step))
+2. A "warmer / colder" hint (potential-based shaping). Phi(state), higher is better:
+   * the remaining tour through the unserved mandatory sites (shorter is better, best order);
+   * after both mandatory sites: the distance to the nearest unserved optional site;
+   * a small value for every optional site not served yet;
+   * damage (more is worse);
+   * altitude (higher is better, up to the 25 m ceiling: most buildings are lower than that).
+   The extra reward is Phi(after) - Phi(before): it adds up to Phi(end) - Phi(start), so a loop
+   earns nothing and it cannot be farmed. Sites marked "failed" after a crash still count as
+   not served, so crashing never pays. Phi does not depend on the site the network selects.
 
-Phi ("how good is the situation", higher is better) only looks at the current state:
-  * the distance from the drone to a "guide site": the nearest unserved site, where optional sites
-    count OPTIONAL_OFFSET meters farther (so mandatory sites come first unless an optional one is
-    much closer). This distance changes smoothly while the drone moves (no jumps);
-  * a fixed value for every site that is not served yet (mandatory sites count double);
-    sites marked "failed" after a crash still count as not served, so crashing never pays;
-  * the damage of the drone (more damage is worse).
+3. Many maps: besides the 75 official training maps, the official generator builds maps from random
+   seeds (100,000 and up; val and sample seeds are 4000-9209), so the policy cannot memorize maps.
 
-Because the extra reward is a difference of Phi, any loop (fly away and come back) earns exactly
-zero in total: the policy cannot farm it. It only makes progress visible step by step.
-Phi does not depend on the site the network selects: a first version did, and the random early
-selections (78% of steps changed the site) drowned the steering signal in noise.
-The network still makes every decision: which site to select (or HOLD), and speed, turn and climb.
+Network input = the official 112 values + 3 extra values (own altitude, x, y), computed by
+rl/agent_template/policy_numpy.extra_features: the same code the submission runs.
+The network makes every decision: which site to select (or HOLD), and speed, turn and climb.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import gymnasium as gym
 import numpy as np
+from gymnasium import spaces
 
 import tools.fast_sim  # noqa: F401  (bit-identical LiDAR, about 9x faster; training only)
-from rescue_run.env.gym_training_v2 import DroneRescueTrainingV2Env
+from rescue_run.env.gym_training_v2 import OBSERVATION_DIM, DroneRescueTrainingV2Env
+from rescue_run.eval.scoring import score as official_score
+from rescue_run.world.generator import MapGenerationError
+
+_TEMPLATE = Path(__file__).resolve().parent / "agent_template"
+if str(_TEMPLATE) not in sys.path:
+    sys.path.insert(0, str(_TEMPLATE))
+from policy_numpy import EXTRA_INPUTS, extra_features  # noqa: E402  (shared with the submission)
 
 DIFFICULTIES = ("easy", "medium", "hard")
+OFFICIAL_TRAIN_SEEDS = {
+    "easy": tuple(range(1000, 1025)),
+    "medium": tuple(range(2000, 2025)),
+    "hard": tuple(range(3000, 3025)),
+}
+RANDOM_SEED_RANGE = (100_000, 10_000_000)
+INPUTS = OBSERVATION_DIM + EXTRA_INPUTS
 
 # Only these step-info keys travel back to the trainer (smaller messages between processes).
 _INFO_KEYS = (
-    "official_reward",
+    "base_reward",
     "shaping_reward",
     "training_score",
     "feasible",
     "episode_status",
-    "coverage_p",
-    "mandatory_progress",
-    "energy_consumed",
-    "distance_3d",
     "map_seed",
     "difficulty",
     "n_served",
     "n_mandatory_served",
-    "shaping_return",
     "n_named",
+    "mean_speed",
+    "mean_altitude",
+    "shaping_return",
 )
 
 
 @dataclass(frozen=True)
 class Shaping:
-    """Settings of the extra reward. scale = 0 gives the pure official reward."""
+    """Training reward settings. reward_mode "official" + scale 0 gives the pure official reward."""
 
-    scale: float = 1.0                 # multiplies the whole extra reward
-    per_meter: float = 0.0015          # reward per meter of progress toward the guide site
-    optional_offset: float = 30.0      # optional sites count this many meters farther
-    site_value: float = 0.5            # value of serving an optional site
-    mandatory_site_value: float = 1.0  # value of serving a mandatory site
-    damage_weight: float = 1.0         # cost per unit of damage (body + mean of front/side/rear)
-    name_bonus: float = 0.0            # bonus when a site is served while the network has it selected
+    reward_mode: str = "jnow"           # "jnow" (official J, paid when earned) or "official"
+    scale: float = 1.0                  # multiplies the whole warmer / colder hint
+    per_meter: float = 0.004            # per meter of shorter remaining tour through mandatory sites
+    optional_per_meter: float = 0.001   # after both mandatory sites: per meter closer to an optional site
+    optional_site_value: float = 0.1    # for each optional site served
+    damage_weight: float = 0.5          # per unit of damage (body + mean of front / side / rear)
+    altitude_weight: float = 0.3        # for flying high, linear up to altitude_cap
+    altitude_cap: float = 25.0          # the official ceiling
+    name_bonus: float = 0.1             # when a site is served while the network has it selected
+
+
+def tour_length(points: Sequence[tuple[float, float]]) -> float:
+    """Shortest path from the drone (at 0, 0) through all points, in the best order."""
+    if not points:
+        return 0.0
+    best = math.inf
+    for order in itertools.permutations(points):
+        x = y = total = 0.0
+        for px, py in order:
+            total += math.hypot(px - x, py - y)
+            x, y = px, py
+        best = min(best, total)
+    return best
 
 
 def potential(observation: Mapping[str, Any], shaping: Shaping) -> float:
     """Phi of one raw simulator observation (higher is better). Uses the current state only."""
-    distance = 0.0  # when every site is served
-    unserved_value = 0.0
-    first = True
+    mandatory: list[tuple[float, float]] = []
+    optional: list[tuple[float, float]] = []
     for task in observation["mission"]["deliveries"]:
         if task["status"] == "served":
             continue
-        unserved_value += shaping.mandatory_site_value if task["mandatory"] else shaping.site_value
         rx, ry = task["relative_position"]
-        d = math.hypot(float(rx), float(ry)) + (0.0 if task["mandatory"] else shaping.optional_offset)
-        distance = d if first else min(distance, d)
-        first = False
-    damage = observation["drone"]["damage"]
-    damage_level = float(damage["body"]) + (
-        float(damage["front"]) + float(damage["side"]) + float(damage["rear"])
-    ) / 3.0
-    return -(shaping.per_meter * distance + unserved_value + shaping.damage_weight * damage_level)
+        (mandatory if task["mandatory"] else optional).append((float(rx), float(ry)))
+    phi = -shaping.per_meter * tour_length(mandatory)
+    if not mandatory and optional:
+        phi -= shaping.optional_per_meter * min(math.hypot(px, py) for px, py in optional)
+    phi -= shaping.optional_site_value * len(optional)
+    drone = observation["drone"]
+    damage = drone["damage"]
+    phi -= shaping.damage_weight * (
+        float(damage["body"]) + (float(damage["front"]) + float(damage["side"]) + float(damage["rear"])) / 3.0
+    )
+    altitude = min(max(float(drone["position"][2]), 0.0), shaping.altitude_cap)
+    phi += shaping.altitude_weight * altitude / shaping.altitude_cap
+    return phi
+
+
+def j_now(base: DroneRescueTrainingV2Env) -> float:
+    """Official J if the flight ended now (official metric and scorer functions, training config)."""
+    state = base._episode_state()
+    return float(official_score(base._episode_metrics(state), base._score_config))
 
 
 def _served_ids(observation: Mapping[str, Any]) -> set[int]:
@@ -103,7 +151,7 @@ def _normalize_mix(mix: Sequence[float]) -> np.ndarray:
 
 
 class ShapedRescueEnv(gym.Wrapper):
-    """Official V2 training env + extra reward + choice of map difficulty at each reset."""
+    """Official V2 training env + "J now" reward + warmer / colder hint + many maps + 3 extra inputs."""
 
     def __init__(
         self,
@@ -111,16 +159,24 @@ class ShapedRescueEnv(gym.Wrapper):
         shaping: Shaping = Shaping(),
         difficulty_mix: Sequence[float] = (1.0, 1.0, 1.0),
         seed: int | None = None,
+        official_share: float = 0.25,
     ) -> None:
         super().__init__(env)
+        if shaping.reward_mode not in ("jnow", "official"):
+            raise ValueError(f"unknown reward_mode {shaping.reward_mode!r}")
         self.shaping = shaping
         self.difficulty_mix = _normalize_mix(difficulty_mix)
+        self.official_share = float(official_share)
         self._rng = np.random.default_rng(seed)
+        self.observation_space = spaces.Box(low=-1.0, high=1.0, shape=(INPUTS,), dtype=np.float32)
+        self._j = 2.0
         self._phi = 0.0
         self._served: set[int] = set()
         self._shaping_return = 0.0
         self._named = 0
-        self._named_any = 0
+        self._steps = 0
+        self._speed_sum = 0.0
+        self._altitude_sum = 0.0
 
     # Called by the trainer through VecEnv.env_method(...)
     def set_difficulty_mix(self, mix: Sequence[float]) -> None:
@@ -132,49 +188,87 @@ class ShapedRescueEnv(gym.Wrapper):
     def _raw(self) -> Mapping[str, Any]:
         return self.env.unwrapped._obs
 
+    def _observe(self, vector: np.ndarray) -> np.ndarray:
+        return np.concatenate([vector, extra_features(self._raw())]).astype(np.float32)
+
+    def _pick_seed(self, difficulty: str) -> int:
+        if self._rng.random() < self.official_share:
+            pool = OFFICIAL_TRAIN_SEEDS[difficulty]
+            return int(pool[int(self._rng.integers(len(pool)))])
+        return int(self._rng.integers(*RANDOM_SEED_RANGE))
+
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
         options = dict(options or {})
-        if "map_seed" not in options and "difficulty" not in options:
-            options["difficulty"] = DIFFICULTIES[int(self._rng.choice(len(DIFFICULTIES), p=self.difficulty_mix))]
-        observation, info = self.env.reset(seed=seed, options=options)
-        self._phi = potential(self._raw(), self.shaping)
-        self._served = _served_ids(self._raw())
+        if "map_seed" in options:
+            observation, info = self.env.reset(seed=seed, options=options)
+        else:
+            difficulty = options.get("difficulty") or DIFFICULTIES[
+                int(self._rng.choice(len(DIFFICULTIES), p=self.difficulty_mix))
+            ]
+            for attempt in range(20):
+                map_seed = self._pick_seed(difficulty) if attempt < 19 else OFFICIAL_TRAIN_SEEDS[difficulty][0]
+                try:
+                    observation, info = self.env.reset(
+                        seed=seed, options={"map_seed": map_seed, "difficulty": difficulty}
+                    )
+                    break
+                except MapGenerationError:
+                    continue
+        raw = self._raw()
+        self._j = j_now(self.env.unwrapped)
+        self._phi = potential(raw, self.shaping)
+        self._served = _served_ids(raw)
         self._shaping_return = 0.0
         self._named = 0
-        self._named_any = 0
-        return observation, info
+        self._steps = 0
+        self._speed_sum = 0.0
+        self._altitude_sum = 0.0
+        return self._observe(observation), info
 
     def step(self, action: Any):
-        observation, reward, terminated, truncated, info = self.env.step(action)
+        observation, official_reward, terminated, truncated, info = self.env.step(action)
         raw = self._raw()
+        done = bool(terminated or truncated)
+        if self.shaping.reward_mode == "jnow":
+            j_after = float(info["training_score"]) if done else j_now(self.env.unwrapped)
+            base_reward = self._j - j_after
+            self._j = j_after
+        else:
+            base_reward = float(official_reward)
+
         phi = potential(raw, self.shaping)
         extra = self.shaping.scale * (phi - self._phi)
         self._phi = phi
         served = _served_ids(raw)
-        if self.shaping.name_bonus and info.get("policy_task_id") in served - self._served:
+        if info.get("policy_task_id") in served - self._served:
             # "Name your delivery": the network had selected the site it just served. Each site can
             # be served once, and the bonus is the same for every site: it does not change the route.
             extra += self.shaping.scale * self.shaping.name_bonus
             self._named += 1
-        if info.get("policy_task_id") in served - self._served:
-            self._named_any += 1
         self._served = served
         self._shaping_return += extra
-        info["official_reward"] = float(reward)
+
+        drone = raw["drone"]
+        self._steps += 1
+        self._speed_sum += math.hypot(float(drone["velocity"][0]), float(drone["velocity"][1]))
+        self._altitude_sum += float(drone["position"][2])
+        info["base_reward"] = float(base_reward)
         info["shaping_reward"] = float(extra)
-        if terminated or truncated:
+        if done:
             deliveries = raw["mission"]["deliveries"]
             info["n_served"] = sum(1 for task in deliveries if task["status"] == "served")
             info["n_mandatory_served"] = sum(
                 1 for task in deliveries if task["status"] == "served" and task["mandatory"]
             )
+            info["n_named"] = self._named
+            info["mean_speed"] = self._speed_sum / self._steps
+            info["mean_altitude"] = self._altitude_sum / self._steps
             info["shaping_return"] = float(self._shaping_return)
-            info["n_named"] = self._named_any  # deliveries where the served site was the selected one
         # The 120 s limit is part of the task (time left is in the observation): a real end, not a cut.
         if truncated:
             terminated, truncated = True, False
         slim = {key: info[key] for key in _INFO_KEYS if key in info}
-        return observation, float(reward) + float(extra), bool(terminated), bool(truncated), slim
+        return self._observe(observation), float(base_reward + extra), bool(terminated), bool(truncated), slim
 
 
 def make_env(
@@ -183,13 +277,15 @@ def make_env(
     rank: int = 0,
     seed: int = 0,
     difficulty_mix: Sequence[float] = (1.0, 1.0, 1.0),
-    **shaping_settings: float,
+    official_share: float = 0.25,
+    **shaping_settings: Any,
 ) -> ShapedRescueEnv:
-    """One training environment. Used by the trainer (one per worker process) and by the checks."""
+    """One training environment. Used by the trainer (one per worker slot) and by the checks."""
     base = DroneRescueTrainingV2Env(split=split)
     return ShapedRescueEnv(
         base,
         Shaping(**shaping_settings),
         difficulty_mix=difficulty_mix,
         seed=seed * 1000 + rank,
+        official_share=official_share,
     )
