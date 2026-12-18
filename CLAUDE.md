@@ -77,6 +77,8 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - Board v11 (19:49): 0.3592 (82.04), 5/6 feasible: the public board has only **6 episodes** (one failure ~ +0.16). README 115-116: at closure the team's selected public-best ZIP runs on 24 private seeds.
 - 19:55 checkpoint (6.96M) rejected: fresh_select 0.2444 but fresh_check 0.2722 vs v11 0.2473.
 - **v12** = rnn1 step 8,414,208 (20:15): fresh_select 0.2131 (vs v11 -0.046), fresh_check 0.2163 vs v11 0.2473 (-0.031; hard 0.293), **official sample 0.1742, 25/25 feasible** on the exact ZIP. **dist/submission.zip = v12.**
+- rnn1 ended 22:35 (17.06M steps). After v12 the scores swung 0.207-0.266; last eval 17.06M fresh_select 0.1832 (best of 12 looks) but fresh_check 0.2040 vs v12 0.2163 (-0.012, z -0.72): not kept, an equally strong alternative. Ties with v12: 11.46M, 16.09M.
+- **rnn2 (22:36, 180 min, log C:/Users/DELL/rr_runs/rnn2.console.log, stop: rr_runs/rnn2/STOP):** polish from v12 = `rl2/ppo.py --out C:/Users/DELL/rr_runs/rnn2 --resume C:/Users/DELL/rr_runs/rnn1/checkpoints/step_0008414208.pt --minutes 180 --workers 18 --envs-per-worker 2 --hint v13 --gamma 0.995 --lam 0.95 --lr 5e-5 --lr-end 2e-5 --n-steps 512 --curriculum-steps 6e6 --mix 0.20,0.30,0.50 --eval-sets fresh_select --eval-minutes 20 --seed 78` (same reward + gamma: critic valid). Watcher rr_runs/watch_rnn2.sh. New version only if it beats v12 on fresh_select AND fresh_check (<= -0.02 or z <= -2).
 - promote.py now writes rl2 compliance notes (rnn_notes). Next candidate must beat the current upload on fresh_select AND fresh_check (paired), then the official check on the exact ZIP.
 
 ## Status (2026-12-18 18:20): new road = recurrent agent from zero (rnn1)
