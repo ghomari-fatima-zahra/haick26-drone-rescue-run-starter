@@ -45,8 +45,9 @@ if str(ROOT) not in sys.path:
 for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_name, "1")
 
-V8_ZIP = "C:/Users/DELL/rr_runs/v7/best_model.zip"   # Agent v8 = run v7 step 14,245,024 (verified)
-V8_NPZ = "C:/Users/DELL/rr_runs/agent_v8_frozen/policy.npz"   # protected copy of v8's submitted weights
+RR_RUNS = os.environ.get("RR_RUNS", "C:/Users/DELL/rr_runs").replace("\\", "/")   # run folder (other PC: set RR_RUNS)
+V8_ZIP = f"{RR_RUNS}/v7/best_model.zip"   # Agent v8 = run v7 step 14,245,024 (verified)
+V8_NPZ = f"{RR_RUNS}/agent_v8_frozen/policy.npz"   # protected copy of v8's submitted weights
 
 
 def parse_args() -> argparse.Namespace:

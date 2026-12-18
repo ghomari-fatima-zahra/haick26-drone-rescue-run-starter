@@ -21,15 +21,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PY = str(ROOT / ".venv" / "Scripts" / "python.exe")
-V8_REF = "C:/Users/DELL/rr_runs/agent_v8_ref"          # the uploaded v8 ZIP, extracted
-V8_SELECT_ROWS = "C:/Users/DELL/rr_runs/compare/baseline_fresh_select.json"
+PY = sys.executable                         # the same Python (Windows .venv or Linux)
+PROCS = 18                                  # scoring processes (set from --workers)
+RR_RUNS = os.environ.get("RR_RUNS", "C:/Users/DELL/rr_runs").replace("\\", "/")   # run folder (other PC: set RR_RUNS)
+V8_REF = f"{RR_RUNS}/agent_v8_ref"          # the uploaded v8 ZIP, extracted
+V8_SELECT_ROWS = f"{RR_RUNS}/compare/baseline_fresh_select.json"
 
 # name, minutes, start ("best" or "v8"), and train_progressive options. hidden / gamma not given = the best's.
 # 2026-12-18 17:00, user-approved "bolder" plan: the fresh_check gate now throws away bad or lucky stages, so
@@ -43,8 +46,16 @@ STAGES = [
     dict(name="s5_cont", minutes=120, start="best", lr_col=1e-4, kl=0.05, replay=0.5),
     dict(name="s6_polish", minutes=90, start="best", lr_col=4e-5, kl=0.1, replay=0.3),
 ]
+# Stages for a SECOND computer (--stages p2_...): a different experiment, so the two PCs never repeat each other.
+EXTRA_STAGES = [
+    dict(name="p2_gru256_g999", minutes=180, start="v8", hidden=256, gamma=0.999, lr_col=1.5e-4, kl=0.05, replay=0.5),
+    dict(name="p2_cont", minutes=150, start="best", lr_col=1e-4, kl=0.05, replay=0.5),
+    dict(name="p2_unfreeze", minutes=150, start="best", lr_col=1e-4, kl=0.05, lr_base=1e-5, unfreeze_after=20,
+         replay=0.5),
+    dict(name="p2_polish", minutes=120, start="best", lr_col=4e-5, kl=0.1, replay=0.3),
+]
 CHECK_DIFF, CHECK_Z = -0.02, -2.0       # second opinion on fresh_check: paired diff or z vs the best so far
-COMMON = ["--workers", "18", "--envs-per-worker", "2", "--eval-sets", "fresh_select", "--eval-minutes", "20",
+COMMON = ["--envs-per-worker", "2", "--eval-sets", "fresh_select", "--eval-minutes", "20",
           "--mix", "0.25,0.35,0.40"]
 
 
@@ -66,7 +77,16 @@ def main() -> int:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--start-run", type=Path, required=True, help="train_progressive run chosen on fresh_select")
     p.add_argument("--only-final", action="store_true", help="skip training: final comparison of state.json's best")
+    p.add_argument("--workers", type=int, default=18, help="simulator processes (about: logical CPU threads - 2)")
+    p.add_argument("--stages", default="", help="comma list of stage names (default: STAGES; second PC: p2_...)")
+    p.add_argument("--seed-base", type=int, default=31, help="use a different value on another PC")
+    p.add_argument("--no-final", action="store_true",
+                   help="do not run the final check (keeps fresh_confirm2 unused; second PC)")
     args = p.parse_args()
+    global PROCS
+    PROCS = args.workers
+    by_name = {st["name"]: st for st in STAGES + EXTRA_STAGES}
+    stages = [by_name[n.strip()] for n in args.stages.split(",") if n.strip()] if args.stages else STAGES
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)  # stay awake between stages too
@@ -94,7 +114,7 @@ def main() -> int:
     log(f"Chain start (launch {state['launches']}): best so far {state['best']['J']:.4f} "
         f"({state['best']['run']} {state['best']['tag']})")
 
-    for i, st in enumerate(STAGES):
+    for i, st in enumerate(stages):
         if args.only_final or st["name"] in state["done"]:
             continue
         if (out / "STOP").exists():
@@ -105,7 +125,7 @@ def main() -> int:
         gamma = st.get("gamma", best["gamma"])
         run = out / st["name"]
         cmd = [PY, "-u", "rl/train_progressive.py", "--out", str(run), "--minutes", str(st["minutes"]), *COMMON,
-               "--seed", str(31 + 10 * i + 1000 * state["launches"]), "--hidden", str(hidden), "--gamma", str(gamma),
+               "--seed", str(args.seed_base + 10 * i + 1000 * state["launches"]), "--workers", str(args.workers), "--hidden", str(hidden), "--gamma", str(gamma),
                "--lr-col", str(st["lr_col"]), "--kl-v8-coef", str(st["kl"]),
                "--replay-share", str(st.get("replay", 0.3))]
         if st["start"] == "best":
@@ -142,6 +162,9 @@ def main() -> int:
         state["done"].append(st["name"])
         state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
+    if args.no_final:
+        log(f"No final check (--no-final): best {state['best']['J']:.4f} at {state['best']['agent']}")
+        return 0
     final(state["best"], out, log)
     return 0
 
@@ -156,7 +179,7 @@ def second_opinion(agent: str, best_agent: str, name: str, out: Path) -> dict:
 
 def compare(agent: str, sets: str, out: Path, load: list[str], ref: str = V8_REF, save: Path | None = None,
             text_file: Path | None = None) -> dict:
-    cmd = [PY, "rl/compare.py", "--ref", ref, agent, "--sets", sets, "--procs", "18",
+    cmd = [PY, "rl/compare.py", "--ref", ref, agent, "--sets", sets, "--procs", str(PROCS),
            "--save", str(save or out / f"rows_{sets}.json")]
     for f in load:
         cmd += ["--load", f]
