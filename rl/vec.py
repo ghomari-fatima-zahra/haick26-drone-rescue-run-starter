@@ -129,7 +129,7 @@ class LightSubprocVecEnv(VecEnv):
         return [None for _ in range(self.num_envs)]
 
     # ---- scoring ---------------------------------------------------------------------------
-    def evaluate(self, agent_dir: Path, seeds: list[tuple[int, str]]) -> list[dict]:
+    def evaluate(self, agent_dir: Path, seeds: list[tuple[int, str]], detailed: bool = False) -> list[dict]:
         """Score agent_dir on each (seed, difficulty), spreading the maps over all workers."""
         if self.waiting:
             raise RuntimeError("cannot evaluate while a step is running")
@@ -142,7 +142,7 @@ class LightSubprocVecEnv(VecEnv):
             if next_job >= len(jobs):
                 break
             seed, difficulty = jobs[next_job]
-            remote.send(("evaluate", (agent_file, int(seed), str(difficulty))))
+            remote.send(("evaluate", (agent_file, int(seed), str(difficulty)) + ((True,) if detailed else ())))
             busy[remote] = next_job
             next_job += 1
         while busy:
@@ -150,7 +150,7 @@ class LightSubprocVecEnv(VecEnv):
                 results[busy.pop(remote)] = remote.recv()
                 if next_job < len(jobs):
                     seed, difficulty = jobs[next_job]
-                    remote.send(("evaluate", (agent_file, int(seed), str(difficulty))))
+                    remote.send(("evaluate", (agent_file, int(seed), str(difficulty)) + ((True,) if detailed else ())))
                     busy[remote] = next_job
                     next_job += 1
         return [results[i] for i in range(len(jobs))]
