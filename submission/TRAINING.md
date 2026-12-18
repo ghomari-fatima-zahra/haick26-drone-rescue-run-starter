@@ -18,9 +18,9 @@ There is no hand-written navigation, task-selection or safety rule in this submi
   Phi(start)): shorter remaining route through the unserved mandatory sites, then the nearest
   optional site, a value per optional site, a damage cost, and altitude up to the 25 m ceiling;
   and a small bonus when the served site was the one the network had selected.
-- PPO settings: gamma 0.995, GAE lambda 0.95, learning rate 0.0003, 10 epochs, batch 1024.
+- PPO settings: gamma 0.995, GAE lambda 0.95, learning rate 0.0002, 10 epochs, batch 1024.
 - Checkpoint chosen by the lowest mean J on the 30 public validation maps (official evaluate_one + scorer).
-- This checkpoint: step_0002922784 after 2,922,784 training steps; validation mean J 1.0324, feasible 57%.
+- This checkpoint: step_0003496352 after 3,496,352 training steps; validation mean J 0.9131, feasible 63%.
 
 Training code and full logs (config, progress, evaluations) are kept by the team and can be
 shared with the organizers on request.
