@@ -55,7 +55,7 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - What worked: J-now reward; altitude hint (flies at ~24 m); battery hint (stopped battery waste); lr 1e-4, n_steps 512, batch 2048 (steady); v7 optional-site reward (optional_per_meter 0.004, optional_site_value 0.25, battery 0.25): 4.0-4.2/6 sites served, 6.5 m/s.
 - What failed: full-route hint (v5 run): chased optional sites, mandatory fell; acting with sampled noise: no real gain.
 - Problem now: after step 14.2M, v7 runs out of battery on 12-15 of 115 maps (each one is infeasible, J >= 1.25), so its 115-map score went back up to 0.67.
-- Next run v8: resume from the v7 best with `--reserve-weight 0.5` (low-battery warning, already in rl/env.py and checked by rl/check_env.py). Command in the handoff's NEW_PC_SETUP.md.
+- Next run: resume from version 8's network (rr_runs/v8_best_resume holds v8-run weights; version 8 itself = rr_runs/v7_best_resume). The battery warnings (--reserve-weight, --margin-weight) have not helped yet on holdout2.
 - Gap to the top: feasibility 85-92% (need ~100%), ~4/6 sites served (coverage = 40% of J), slow (~6.5 m/s).
-- Selection: choose on 115 maps (val, sample, holdout = seeds 20000-22019); confirm on holdout2 (30000-32019) only before packaging: `rl/score.py <agent_dirs> --sets holdout2`. A new version must beat v7's 0.573 there.
+- Selection: choose on 115 maps (val, sample, holdout = seeds 20000-22019); confirm on holdout2 (30000-32019) only before packaging: `rl/score.py <agent_dirs> --sets holdout2`. A new version must beat version 8: 115 maps 0.549 and holdout2 0.547.
 - Open questions for organizers: deadline and time zone, submissions per day, whether the deleted `train/` kit may still be used.
