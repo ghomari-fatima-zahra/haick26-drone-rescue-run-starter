@@ -106,10 +106,56 @@ def progressive_notes(source: Path, run_dir: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def rnn_notes(source: Path, run_dir: Path) -> str:
+    """Compliance note for a recurrent agent trained from zero by rl2/ppo.py, read from the run's logs."""
+    config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
+    best = checkpoint_info(source, run_dir)
+    hint = config.get("hint") or "none"
+    lines = [
+        "# How this policy was made",
+        "",
+        "The policy is a recurrent neural network trained from zero only by reinforcement learning (our own PPO",
+        "for recurrent networks, PyTorch; inference here is its pure NumPy copy, `rnn_policy.py`).",
+        "At every decision the network alone outputs the task choice (the official TrainingV2ActionAdapter",
+        "receives it) and speed, turn and climb. There is no hand-written navigation, task-selection or safety",
+        "rule in this submission, and no imitation of any scripted pilot.",
+        "",
+        f"- Network: circular 1D convolution over the 32 LiDAR rays, self-attention between the 6 task blocks,",
+        f"  a {config.get('rnn', 'gru').upper()} memory of {config.get('hidden')} units, then a task head and Beta speed/turn/climb heads.",
+        "- Inputs: the official 112-value V2 observation (built by the official adapter) + the drone's own",
+        "  altitude, x and y from the same participant observation, scaled to [-1, 1]. The map is never an input.",
+        "- Environment: the official `DroneRescueTrainingV2Env`, on the public training maps and on maps built",
+        "  by the official generator from random seeds (100,000 and up). Evaluation seeds were never trained on.",
+        "- Reward (training only): the official J, paid when it changes (rewards sum to exactly 2 - J).",
+    ]
+    if hint != "none":
+        lines += [
+            "  Plus potential-based hints that only exist during training and sum to Phi(end) - Phi(start):",
+            "  shorter remaining route (around tall buildings) through the unserved mandatory sites, then the",
+            "  nearest optional site, a value per optional site, battery use, damage and altitude up to 25 m;",
+            "  and a small bonus when the served site was the one the network had selected.",
+        ]
+    lines += [
+        f"- PPO: gamma {config.get('gamma')}, GAE lambda {config.get('lam')}, clip {config.get('clip')}, "
+        f"learning rate {config.get('lr')} -> {config.get('lr_end')}, {config.get('epochs')} epochs, "
+        f"sequences of {config.get('seq_len')} steps.",
+        f"- Checkpoints were scored on 300 fresh maps (`{config.get('eval_sets')}`) with the official",
+        "  evaluate_one and scorer.",
+    ]
+    if best:
+        lines.append(f"- This checkpoint: {best.get('tag')} after {best.get('steps'):,} training steps; "
+                     f"mean J {best.get('mean_J'):.4f}, feasible {best.get('feasible'):.0%}.")
+    lines += ["", "Training code and full logs (config, progress, evaluations) are kept by the team and can be",
+              "shared with the organizers on request."]
+    return "\n".join(lines) + "\n"
+
+
 def training_notes(source: Path, run_dir: Path) -> str:
     """A short, factual note for the organizers' compliance review, read from the run's logs."""
     if (source / "progressive_policy.py").is_file():
         return progressive_notes(source, run_dir)
+    if (source / "rnn_policy.py").is_file():
+        return rnn_notes(source, run_dir)
     config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
     best = checkpoint_info(source, run_dir)
     eval_sets = best.get("eval_sets") or config.get("eval_sets") or "val"

@@ -1,26 +1,26 @@
 # How this policy was made
 
-The policy is a neural network trained only by reinforcement learning (PPO, Stable-Baselines3 2.9.2).
-At every decision the network alone outputs the 6 task preferences + HOLD (the official
-TrainingV2ActionAdapter picks the pending task with the highest one) and speed, turn and climb.
-There is no hand-written navigation, task-selection or safety rule in this submission.
+The policy is a recurrent neural network trained from zero only by reinforcement learning (our own PPO
+for recurrent networks, PyTorch; inference here is its pure NumPy copy, `rnn_policy.py`).
+At every decision the network alone outputs the task choice (the official TrainingV2ActionAdapter
+receives it) and speed, turn and climb. There is no hand-written navigation, task-selection or safety
+rule in this submission, and no imitation of any scripted pilot.
 
-- Network: MLP 115 -> 256 -> 256 -> 10, Tanh (the PPO actor); inference here is its NumPy copy
-  (`policy_numpy.py`, checked against the PyTorch actor when training starts: difference about 1e-8).
+- Network: circular 1D convolution over the 32 LiDAR rays, self-attention between the 6 task blocks,
+  a GRU memory of 128 units, then a task head and Beta speed/turn/climb heads.
 - Inputs: the official 112-value V2 observation (built by the official adapter) + the drone's own
-  altitude, x and y from the same participant observation, scaled to [-1, 1] (`extra_features`).
-- Environment: the official `DroneRescueTrainingV2Env`, on the 75 public training maps and on more
-  maps built by the official generator from random seeds (100,000 and up). Validation and sample
-  seeds were never trained on.
-- Reward (training only): the official J, paid when it changes. After each step the official
-  scorer gives J as if the flight ended now; the reward is its improvement, so a flight's rewards
-  sum to exactly 2 - J. Plus potential-based hints (cannot be farmed: they sum to Phi(end) -
-  Phi(start)): shorter remaining route through the unserved mandatory sites, then the nearest
-  optional site, a value per optional site, a damage cost, and altitude up to the 25 m ceiling;
+  altitude, x and y from the same participant observation, scaled to [-1, 1]. The map is never an input.
+- Environment: the official `DroneRescueTrainingV2Env`, on the public training maps and on maps built
+  by the official generator from random seeds (100,000 and up). Evaluation seeds were never trained on.
+- Reward (training only): the official J, paid when it changes (rewards sum to exactly 2 - J).
+  Plus potential-based hints that only exist during training and sum to Phi(end) - Phi(start):
+  shorter remaining route (around tall buildings) through the unserved mandatory sites, then the
+  nearest optional site, a value per optional site, battery use, damage and altitude up to 25 m;
   and a small bonus when the served site was the one the network had selected.
-- PPO settings: gamma 0.995, GAE lambda 0.95, learning rate 0.0001, 10 epochs, batch 2048.
-- We evaluated mean J on 115 maps (`val,sample,holdout`) with the official evaluate_one and scorer.
-- This checkpoint: step_0014245024 after 14,245,024 training steps; validation mean J 0.5491, feasible 87%.
+- PPO: gamma 0.995, GAE lambda 0.95, clip 0.2, learning rate 0.0003 -> 0.0001, 4 epochs, sequences of 32 steps.
+- Checkpoints were scored on 300 fresh maps (`fresh_select`) with the official
+  evaluate_one and scorer.
+- This checkpoint: step_0001649664 after 1,649,664 training steps; mean J 0.3749, feasible 89%.
 
 Training code and full logs (config, progress, evaluations) are kept by the team and can be
 shared with the organizers on request.
