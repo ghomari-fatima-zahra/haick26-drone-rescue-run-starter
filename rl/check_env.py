@@ -30,6 +30,7 @@ if str(ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 
 from rl.env import INPUTS, Shaping, hint_reward, make_env, potential, survival_margin, tour_length  # noqa: E402
+from rl.geodesic import GeoMap  # noqa: E402
 from policy_numpy import extra_features  # noqa: E402  (rl.env put rl/agent_template on the path)
 from rescue_run.env.training_v2_adapter import TrainingV2ActionAdapter  # noqa: E402
 
@@ -220,6 +221,77 @@ def part_a2() -> bool:
     return all(ok for _, ok in checks)
 
 
+# v11 = v10 + route lengths around tall buildings (keep in step with the v11 command in CLAUDE.md).
+V11 = {**V10, "geodesic": True}
+# A made-up 240 x 180 m map: sites 1, 2 mandatory, 3-6 optional (absolute positions).
+_SITES = {1: (120.0, 90.0), 2: (200.0, 60.0), 3: (40.0, 30.0), 4: (40.0, 160.0), 5: (160.0, 150.0), 6: (215.0, 20.0)}
+
+
+def geo_situation(drone_xy, status=("pending",) * 6):
+    """A fake raw observation for the made-up map, drone at drone_xy (20 m up, 80% battery)."""
+    dx, dy = drone_xy
+    deliveries = [{"id": i, "status": status[i - 1], "mandatory": i in MANDATORY,
+                   "relative_position": (x - dx, y - dy)} for i, (x, y) in _SITES.items()]
+    return {"mission": {"current_target": None, "deliveries": deliveries, "remaining_time": 60.0},
+            "drone": {"position": (dx, dy, 20.0), "battery": 0.8,
+                      "damage": {"front": 0.0, "side": 0.0, "rear": 0.0, "body": 0.0}}}
+
+
+def part_a3() -> bool:
+    """Geodesic hint (v11): distances go around buildings of 24 m or more, not through them."""
+    G = Shaping(**V11)
+    tall = GeoMap([(80.0, 84.0, 40.0, 140.0, 28.0)], 240.0, 180.0, _SITES)  # 100 m wall, 28 m high
+    low = GeoMap([(80.0, 84.0, 40.0, 140.0, 20.0)], 240.0, 180.0, _SITES)   # same wall, 20 m: fly over it
+    middle, end = (70.0, 90.0), (70.0, 135.0)  # pressed on the wall's middle / near its end
+    straight = lambda xy: potential(geo_situation(xy), G)  # noqa: E731  (no map: straight lines)
+    around = lambda xy, geo=tall: potential(geo_situation(xy), G, geo)  # noqa: E731
+    jumps_ok = True
+    for k, status in ((1, ("served",) + ("pending",) * 5), (3, ("served", "served", "served") + ("pending",) * 3)):
+        sx, sy = _SITES[k]
+        edge = (sx - 4.9, sy)  # inside site k's delivery circle
+        before = potential(geo_situation(edge, tuple("pending" if i == k else s for i, s in enumerate(status, 1))), G, tall)
+        after = potential(geo_situation(edge, status), G, tall)
+        expected = G.optional_site_value if k not in MANDATORY else 0.0
+        jumps_ok &= abs(after - before - expected) <= 8.0 * G.per_meter  # 4.9 m + grid interpolation
+    # The official maps: every site is found on the map, and paths are never much shorter than straight lines.
+    env = make_env("train", rank=0, seed=0, official_share=0.0, **V11)
+    maps_ok, longer, t0 = True, [], time.time()
+    for map_seed, difficulty in ((1000, "easy"), (2000, "medium"), (3000, "hard"), (3007, "hard"), (9205, "hard"),
+                                 (None, "easy"), (None, "medium"), (None, "hard")):
+        options = {"difficulty": difficulty} if map_seed is None else {"map_seed": map_seed, "difficulty": difficulty}
+        env.reset(options=options)
+        geo, raw = env._geo, env.unwrapped._obs
+        if geo is None:
+            maps_ok = False
+            continue
+        px, py = raw["drone"]["position"][:2]
+        for task in raw["mission"]["deliveries"]:
+            line = max(0.0, math.hypot(*task["relative_position"]) - 5.0)
+            path = geo.at(int(task["id"]), float(px), float(py))
+            maps_ok &= math.isfinite(path) and path >= 0.9 * line - 2.0
+            longer.append(path / max(line, 1.0))
+    seconds = (time.time() - t0) / 8
+    env.close()
+    checks = [
+        ("Straight lines (old hint): pressed on the wall's middle looks warmer than its end (the trap)",
+         straight(middle) > straight(end)),
+        ("Around tall buildings (v11): the wall's end is warmer, so going around is rewarded",
+         around(end) > around(middle)),
+        ("A 20 m wall does not count (the drone can fly over it): same as straight lines within 10%",
+         abs(around(middle, low) - straight(middle)) <= 0.1 * abs(straight(middle))),
+        ("Serving a site does not make the route jump (only the optional-site value)", jumps_ok),
+        ("Official and generated maps: every site found, path >= straight line, all finite", maps_ok),
+    ]
+    print("\nPart A3: the v11 hint measures routes around buildings of 24 m or more")
+    for text, ok in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {text}")
+    print(f"  Wall example: route hint middle {around(middle):.3f} vs end {around(end):.3f} "
+          f"(straight lines: {straight(middle):.3f} vs {straight(end):.3f})")
+    print(f"  8 maps: start-to-site path / straight line = {min(longer):.2f} to {max(longer):.2f}; "
+          f"{seconds:.2f} s per map reset (map + distance fields)")
+    return all(ok for _, ok in checks)
+
+
 def part_b_and_c(shaping: dict, title: str,
                  flights=((1000, "easy"), (1001, "easy"), (None, "medium"), (None, "hard"))) -> bool:
     print(f"\nPart B + C ({title}): random-action flights on the real simulator")
@@ -232,7 +304,7 @@ def part_b_and_c(shaping: dict, title: str,
         options = {"difficulty": difficulty} if map_seed is None else {"map_seed": map_seed, "difficulty": difficulty}
         observation, _ = env.reset(options=options)
         raw = env.unwrapped._obs
-        phi_start = potential(raw, env.shaping)
+        phi_start = potential(raw, env.shaping, env._geo)
         action = np.zeros(10, dtype=np.float32)
         captured: list[np.ndarray] = []
         adapter = TrainingV2ActionAdapter(lambda vector: (captured.append(vector), action)[1], {})
@@ -258,7 +330,7 @@ def part_b_and_c(shaping: dict, title: str,
             steps += 1
             done = terminated or truncated
         rate = steps / max(time.time() - t0, 1e-9)
-        phi_end = potential(env.unwrapped._obs, env.shaping)
+        phi_end = potential(env.unwrapped._obs, env.shaping, env._geo)
         j = info["training_score"]
         ok_base = math.isclose(base_sum, 2.0 - j, abs_tol=1e-6)
         if env.shaping.invariant:
@@ -285,8 +357,10 @@ def part_b_and_c(shaping: dict, title: str,
 
 
 if __name__ == "__main__":
-    ok = part_a() & part_a2()
+    ok = part_a() & part_a2() & part_a3()
     ok &= part_b_and_c(dict(battery_weight=0.5), "legacy hint", flights=((1000, "easy"), (None, "hard")))
     ok &= part_b_and_c(V10, "fixed hint, v10 settings")
+    ok &= part_b_and_c(V11, "v11: fixed hint + routes around tall buildings",
+                       flights=((1000, "easy"), (None, "medium"), (3000, "hard"), (None, "hard")))
     print("\nREWARD + INPUT CHECK:", "PASSED" if ok else "FAILED")
     raise SystemExit(0 if ok else 1)

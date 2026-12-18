@@ -46,6 +46,11 @@ The official V2 environment (DroneRescueTrainingV2Env) with three training-only 
    every step alive pays (1 - gamma) |Phi|, so hovering without delivering would earn up to ~1.8.
    gamma = 1 also lets PPO see a late empty battery at full size (0.995 shrank it ~7x at 40 s).
    Phi does not depend on the selected site.
+   Geodesic mode (from v11, with full_route): route lengths go AROUND buildings of 24 m or more (the
+   ceiling is 25 m, so the drone cannot fly over them), from the official map of the episode
+   (rl/geodesic.py). Why: version 8 failed 16 of 115 maps (0.24 of its mean J 0.557), mostly hard maps
+   where the straight-line hint punished every step around a tall building; the drone pushed into the
+   wall and stopped (maps 9205, 6003, 22012). Only the reward reads the map; the network never sees it.
 
 3. Many maps: besides the 75 official training maps, the official generator builds maps from random
    seeds (100,000 and up; val and sample seeds are 4000-9209), so the policy cannot memorize maps.
@@ -73,7 +78,8 @@ import tools.fast_sim  # noqa: F401  (bit-identical LiDAR, about 9x faster; trai
 from rescue_run.common.config import DroneConfig
 from rescue_run.env.gym_training_v2 import OBSERVATION_DIM, DroneRescueTrainingV2Env
 from rescue_run.eval.scoring import score as official_score
-from rescue_run.world.generator import MapGenerationError
+from rescue_run.world.generator import MapGenerationError, generate_map
+from rl.geodesic import GeoMap, from_world
 
 _TEMPLATE = Path(__file__).resolve().parent / "agent_template"
 if str(_TEMPLATE) not in sys.path:
@@ -106,6 +112,7 @@ _INFO_KEYS = (
     "mean_speed",
     "mean_altitude",
     "shaping_return",
+    "geo_fallbacks",
 )
 
 
@@ -133,8 +140,11 @@ class Shaping:
     gamma: float = 1.0                  # invariant mode only: must equal PPO's gamma
     name_penalty: float = 0.0           # v10: cost when a site is served while the network selected another
                                         # (0 when it names its sites: unlike name_bonus, no extra value per site)
+    geodesic: bool = False              # v11: route distances go AROUND buildings >= 24 m (rl/geodesic.py)
 
     def __post_init__(self) -> None:
+        if self.geodesic and not self.full_route:
+            raise ValueError("geodesic distances need full_route")
         if not math.isfinite(self.optional_cap) or self.optional_cap < 0.0:
             raise ValueError("optional_cap must be finite and non-negative")
         if not 0.0 < self.gamma <= 1.0:
@@ -190,16 +200,55 @@ def route_length(mandatory: Sequence[tuple[float, float]], optional: Sequence[tu
     return best
 
 
-def potential(observation: Mapping[str, Any], shaping: Shaping) -> float:
-    """Phi of one raw simulator observation (higher is better). Uses the current state only."""
+def geo_route_length(geo: GeoMap, drone_xy: tuple[float, float], mandatory: Sequence[int],
+                     optional: Sequence[int], per_meter: float, optional_per_meter: float) -> float:
+    """route_length with path lengths around tall buildings: drone -> every unserved mandatory site ->
+    every unserved optional site, best order. Serving a site does not make it jump (the route continues
+    from the site just served)."""
+    x, y = drone_xy
+    first = {task_id: geo.at(task_id, x, y) for task_id in (*mandatory, *optional)}
+
+    def leg(previous: int | None, task_id: int) -> float:
+        return first[task_id] if previous is None else geo.between[(previous, task_id)]
+
+    rest_from: dict[int | None, float] = {}
+    best = math.inf
+    for order in itertools.permutations(mandatory) if mandatory else [()]:
+        length, previous = 0.0, None
+        for task_id in order:
+            length += leg(previous, task_id)
+            previous = task_id
+        if previous not in rest_from:
+            rest = math.inf if optional else 0.0
+            for tail in itertools.permutations(optional):
+                total, last = 0.0, previous
+                for task_id in tail:
+                    total += leg(last, task_id)
+                    last = task_id
+                rest = min(rest, total)
+            rest_from[previous] = rest
+        best = min(best, per_meter * length + optional_per_meter * rest_from[previous])
+    return best
+
+
+def potential(observation: Mapping[str, Any], shaping: Shaping, geo: GeoMap | None = None) -> float:
+    """Phi of one raw simulator observation (higher is better). Uses the current state only.
+    geo: the episode's distances around tall buildings (geodesic mode); None = straight lines."""
     mandatory: list[tuple[float, float]] = []
     optional: list[tuple[float, float]] = []
+    mandatory_ids: list[int] = []
+    optional_ids: list[int] = []
     for task in observation["mission"]["deliveries"]:
         if task["status"] == "served":
             continue
         rx, ry = task["relative_position"]
         (mandatory if task["mandatory"] else optional).append((float(rx), float(ry)))
-    if shaping.full_route:
+        (mandatory_ids if task["mandatory"] else optional_ids).append(int(task["id"]))
+    if shaping.full_route and shaping.geodesic and geo is not None:
+        px, py = observation["drone"]["position"][:2]
+        phi = -geo_route_length(geo, (float(px), float(py)), mandatory_ids, optional_ids,
+                                shaping.per_meter, shaping.optional_per_meter)
+    elif shaping.full_route:
         phi = -route_length(mandatory, optional, shaping.per_meter, shaping.optional_per_meter)
     else:
         phi = -shaping.per_meter * tour_length(mandatory)
@@ -236,22 +285,23 @@ def hint_reward(
     feasible: bool,
     newly_served: set[int],
     selected: Any,
+    geo: GeoMap | None = None,
 ) -> tuple[float, float, float]:
     """The hint for one step: (potential part, name part, Phi to remember for the next step).
 
     Legacy: Phi(after) - Phi(before). Invariant: gamma * Phi(after) - Phi(before); a flight that ends
     feasible gets Phi(end) = 0 (discounted total = -Phi(start) for every feasible flight), any other
-    ending keeps Phi(end) <= 0."""
+    ending keeps Phi(end) <= 0. geo: distances around tall buildings for this map (geodesic mode)."""
     if shaping.invariant:
         if not done:
-            phi_after = potential(raw_after, shaping)
+            phi_after = potential(raw_after, shaping, geo)
         elif feasible:
             phi_after = 0.0
         else:
-            phi_after = min(0.0, potential(raw_after, shaping))
+            phi_after = min(0.0, potential(raw_after, shaping, geo))
         part = shaping.gamma * phi_after - phi_before
     else:
-        phi_after = potential(raw_after, shaping)
+        phi_after = potential(raw_after, shaping, geo)
         part = phi_after - phi_before
     named = 1 if selected in newly_served else 0
     name = shaping.name_bonus * named - shaping.name_penalty * (len(newly_served) - named)
@@ -303,6 +353,8 @@ class ShapedRescueEnv(gym.Wrapper):
         self.observation_space = spaces.Box(low=-1.0, high=1.0, shape=(INPUTS,), dtype=np.float32)
         self._j = 2.0
         self._phi = 0.0
+        self._geo: GeoMap | None = None
+        self._geo_fallbacks = 0
         self._served: set[int] = set()
         self._shaping_return = 0.0
         self._named = 0
@@ -348,7 +400,13 @@ class ShapedRescueEnv(gym.Wrapper):
                     continue
         raw = self._raw()
         self._j = j_now(self.env.unwrapped)
-        self._phi = potential(raw, self.shaping)
+        self._geo = None
+        if self.shaping.geodesic:
+            # The official map of this episode (simulator state, training reward only: never an input).
+            self._geo = from_world(self.env.unwrapped._episode_state().world, raw)
+            if self._geo is None:
+                self._geo_fallbacks += 1  # sites did not match: this episode uses straight lines
+        self._phi = potential(raw, self.shaping, self._geo)
         self._served = _served_ids(raw)
         self._shaping_return = 0.0
         self._named = 0
@@ -373,7 +431,8 @@ class ShapedRescueEnv(gym.Wrapper):
         selected = info.get("policy_task_id")
         # "Name your delivery": did the network have the site it just served selected?
         feasible = done and bool(info.get("feasible", False))
-        part, name, self._phi = hint_reward(self.shaping, self._phi, raw, done, feasible, newly_served, selected)
+        part, name, self._phi = hint_reward(self.shaping, self._phi, raw, done, feasible, newly_served, selected,
+                                            self._geo)
         extra = part + name
         if selected in newly_served:
             self._named += 1
@@ -397,6 +456,7 @@ class ShapedRescueEnv(gym.Wrapper):
             info["mean_speed"] = self._speed_sum / self._steps
             info["mean_altitude"] = self._altitude_sum / self._steps
             info["shaping_return"] = float(self._shaping_return)
+            info["geo_fallbacks"] = self._geo_fallbacks
         # The 120 s limit is part of the task (time left is in the observation): a real end, not a cut.
         if truncated:
             terminated, truncated = True, False

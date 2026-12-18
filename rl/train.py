@@ -60,7 +60,15 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--eval-sets", default="val,sample", help="public seed sets scored at every evaluation")
     p.add_argument("--resume", type=Path, default=None, help="run folder to continue from (default: last_model.zip)")
     p.add_argument("--resume-best", action="store_true", help="with --resume, use the lowest-J checkpoint")
+    p.add_argument("--init-actor", type=Path, default=None,
+                   help="SB3 model .zip: a NEW run whose actor (the part that flies) starts from this model's "
+                        "actor; the critic and the reward statistics start fresh (use with a new reward)")
+    p.add_argument("--critic-warmup", type=int, default=0,
+                   help="first N updates train only the critic (actor frozen): a fresh critic must learn the "
+                        "new reward before it can teach the actor")
     p.add_argument("--no-curriculum", action="store_true", help="all difficulties from the start")
+    p.add_argument("--mix", default="1,1,1",
+                   help="easy,medium,hard share of training maps with --no-curriculum (e.g. 0.25,0.35,0.40)")
     p.add_argument("--curriculum-steps", type=int, default=0,
                    help="reach the full easy/medium/hard mix after this many steps (0 = by --minutes)")
     p.add_argument("--seed", type=int, default=0)
@@ -96,6 +104,8 @@ def parse_args() -> argparse.Namespace:
                    help="hint cost when battery left < battery needed to hover until the end + margin buffer")
     p.add_argument("--margin-buffer", type=float, default=0.08, help="survival margin below which the cost applies")
     p.add_argument("--full-route", action="store_true", help="route hint through all 6 sites (v5)")
+    p.add_argument("--geodesic", action="store_true",
+                   help="v11: route hint measures paths AROUND buildings >= 24 m (needs --full-route)")
     p.add_argument("--battery-weight", type=float, default=0.5, help="hint value per unit of battery left")
     p.add_argument("--name-bonus", type=float, default=0.1, help="bonus when the served site was the selected one")
     p.add_argument("--name-penalty", type=float, default=0.0,
@@ -105,7 +115,23 @@ def parse_args() -> argparse.Namespace:
     args = p.parse_args()
     if args.resume_best and args.resume is None:
         p.error("--resume-best requires --resume RUN_FOLDER")
+    if args.init_actor is not None and args.resume is not None:
+        p.error("--init-actor starts a new run: do not combine it with --resume")
+    if args.geodesic and not args.full_route:
+        p.error("--geodesic needs --full-route")
+    try:
+        mix = tuple(float(v) for v in args.mix.split(","))
+    except ValueError:
+        mix = ()
+    if len(mix) != 3 or min(mix) < 0 or sum(mix) <= 0:
+        p.error("--mix needs 3 non-negative numbers, e.g. 0.25,0.35,0.40")
+    args.mix = tuple(v / sum(mix) for v in mix)
     return args
+
+
+# Parameters of the actor (the part of the network that flies). The critic is "mlp_extractor.value_net"
+# and "value_net"; with net_arch=dict(pi=..., vf=...) the two share no weights.
+ACTOR_PREFIXES = ("mlp_extractor.policy_net.", "action_net.", "log_std")
 
 
 class Tee:
@@ -123,6 +149,11 @@ class Tee:
 
 def main() -> int:
     args = parse_args()
+    if sys.platform == "win32":
+        # Stay awake while this process runs (Modern Standby froze run v10 from 08:29 to 11:20).
+        # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED; Windows drops it when the process ends.
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
     import numpy as np
     import torch
     from stable_baselines3 import PPO
@@ -145,8 +176,8 @@ def main() -> int:
     # Copy of the exact training code next to the logs (proof of learning for the organizers).
     code_dir = out / "code"
     code_dir.mkdir(exist_ok=True)
-    for source in ("rl/env.py", "rl/train.py", "rl/check_env.py", "rl/agent_template/policy_numpy.py",
-                   "rl/agent_template/agent.py"):
+    for source in ("rl/env.py", "rl/geodesic.py", "rl/train.py", "rl/check_env.py",
+                   "rl/agent_template/policy_numpy.py", "rl/agent_template/agent.py"):
         shutil.copy2(ROOT / source, code_dir / Path(source).name)
 
     shaping = dict(
@@ -160,6 +191,7 @@ def main() -> int:
         altitude_weight=args.altitude_weight,
         battery_weight=args.battery_weight,
         full_route=args.full_route,
+        geodesic=args.geodesic,
         reserve_weight=args.reserve_weight,
         margin_weight=args.margin_weight,
         margin_buffer=args.margin_buffer,
@@ -171,7 +203,7 @@ def main() -> int:
     if args.hint_mode == "invariant" and args.gamma < 1.0:
         log(f"WARNING: invariant hint with gamma {args.gamma}: every step alive pays (1 - gamma) x |Phi|, "
             "so hovering earns hint points. Use --gamma 1.")
-    first_mix = (1 / 3, 1 / 3, 1 / 3) if args.no_curriculum else curriculum_mix(0.0)
+    first_mix = args.mix if args.no_curriculum else curriculum_mix(0.0)
     n_envs = args.workers * args.envs_per_worker
     env_fns = [
         partial(make_env, "train", rank=i, seed=args.seed, difficulty_mix=first_mix,
@@ -227,6 +259,21 @@ def main() -> int:
             device="cpu",
             verbose=0,
         )
+        if args.init_actor is not None:
+            # Only the actor is copied: the old critic predicted the OLD reward (and the old discount),
+            # which is what broke the resumed runs v8 and v9.
+            source = PPO.load(str(args.init_actor), device="cpu",
+                              custom_objects={"learning_rate": 0.0, "lr_schedule": lambda _: 0.0})
+            own = model.policy.state_dict()
+            actor = {k: v for k, v in source.policy.state_dict().items() if k.startswith(ACTOR_PREFIXES)}
+            wrong = [k for k, v in actor.items() if k not in own or own[k].shape != v.shape]
+            if wrong or not actor:
+                raise SystemExit(f"--init-actor {args.init_actor}: actor does not fit this network: {wrong}")
+            model.policy.load_state_dict(actor, strict=False)
+            std = float(torch.exp(model.policy.log_std.detach()).mean())
+            log(f"Actor copied from {args.init_actor} ({len(actor)} tensors, exploration std {std:.3f}); "
+                "critic and reward statistics start fresh")
+            del source
     model.set_logger(configure(str(out), ["csv"]))
     error = max_export_error(model)
     log(f"NumPy export check: largest difference from SB3 = {error:.2e} ({'OK' if error < 1e-4 else 'MISMATCH!'})")
@@ -250,12 +297,30 @@ def main() -> int:
 
         def _on_training_start(self) -> None:
             self.start_steps = self.num_timesteps
+            self.updates = 0
+            self.actor_frozen = False
+            if args.critic_warmup > 0:
+                self.freeze_actor(True)
+
+        def freeze_actor(self, frozen: bool) -> None:
+            """Frozen: the actor gets no gradient, so PPO updates only the critic (Adam skips it)."""
+            for name, param in self.model.policy.named_parameters():
+                if name.startswith(ACTOR_PREFIXES):
+                    param.requires_grad_(not frozen)
+            self.actor_frozen = frozen
+            if frozen:
+                log(f"Actor FROZEN for the first {args.critic_warmup} updates: PPO trains only the critic")
+            else:
+                log(f"Actor unfrozen at {self.num_timesteps:,} steps: PPO now trains actor and critic")
 
         def _on_rollout_start(self) -> None:
             torch.set_num_threads(1)  # tiny batches while collecting flights
 
         def _on_rollout_end(self) -> None:
             torch.set_num_threads(args.torch_threads)  # big batches while updating the network
+            self.updates += 1  # the update SB3 runs right after this call
+            if self.actor_frozen and self.updates > args.critic_warmup:
+                self.freeze_actor(False)
             if args.lr_end is not None:  # read by SB3 just before this update
                 lr = args.lr + (args.lr_end - args.lr) * self.progress()
                 self.model.lr_schedule = lambda _, lr=lr: lr
