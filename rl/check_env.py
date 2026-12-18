@@ -223,6 +223,8 @@ def part_a2() -> bool:
 
 # v11 = v10 + route lengths around tall buildings (keep in step with the v11 command in CLAUDE.md).
 V11 = {**V10, "geodesic": True}
+# v12 = v11 + survival-margin warning (paid back like the rest of the hint when the flight ends feasible).
+V12 = {**V11, "margin_weight": 0.5, "margin_buffer": 0.08}
 # A made-up 240 x 180 m map: sites 1, 2 mandatory, 3-6 optional (absolute positions).
 _SITES = {1: (120.0, 90.0), 2: (200.0, 60.0), 3: (40.0, 30.0), 4: (40.0, 160.0), 5: (160.0, 150.0), 6: (215.0, 20.0)}
 
@@ -362,5 +364,6 @@ if __name__ == "__main__":
     ok &= part_b_and_c(V10, "fixed hint, v10 settings")
     ok &= part_b_and_c(V11, "v11: fixed hint + routes around tall buildings",
                        flights=((1000, "easy"), (None, "medium"), (3000, "hard"), (None, "hard")))
+    ok &= part_b_and_c(V12, "v12: v11 + survival-margin warning", flights=((1001, "easy"), (3001, "hard")))
     print("\nREWARD + INPUT CHECK:", "PASSED" if ok else "FAILED")
     raise SystemExit(0 if ok else 1)
