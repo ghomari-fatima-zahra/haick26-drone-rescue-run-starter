@@ -86,7 +86,10 @@ def main() -> int:
             raise SystemExit(f"no best.json in {args.start_run}")
         state = {"best": start, "done": [], "history": [dict(stage="start", **start, kept=True)]}
         state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    log(f"Chain start: best so far {state['best']['J']:.4f} ({state['best']['run']} {state['best']['tag']})")
+    state["launches"] = state.get("launches", 0) + 1     # a relaunch draws new seeds (no repeat of a stopped run)
+    state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    log(f"Chain start (launch {state['launches']}): best so far {state['best']['J']:.4f} "
+        f"({state['best']['run']} {state['best']['tag']})")
 
     for i, st in enumerate(STAGES):
         if args.only_final or st["name"] in state["done"]:
@@ -99,7 +102,7 @@ def main() -> int:
         gamma = st.get("gamma", best["gamma"])
         run = out / st["name"]
         cmd = [PY, "-u", "rl/train_progressive.py", "--out", str(run), "--minutes", str(st["minutes"]), *COMMON,
-               "--seed", str(31 + 10 * i), "--hidden", str(hidden), "--gamma", str(gamma),
+               "--seed", str(31 + 10 * i + 1000 * state["launches"]), "--hidden", str(hidden), "--gamma", str(gamma),
                "--lr-col", str(st["lr_col"]), "--kl-v8-coef", str(st["kl"])]
         if st["start"] == "best":
             if hidden != best["hidden"]:
