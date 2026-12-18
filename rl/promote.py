@@ -62,6 +62,14 @@ def training_notes(source: Path, run_dir: Path) -> str:
     """A short, factual note for the organizers' compliance review, read from the run's logs."""
     config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
     best = checkpoint_info(source, run_dir)
+    eval_sets = best.get("eval_sets") or config.get("eval_sets") or "val"
+    map_count = best.get("maps")
+    if map_count is None:  # Older runs and individual steps only logged the seed sets.
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from rl.evaluate import eval_seeds
+
+        map_count = len(eval_seeds(eval_sets))
     with np.load(source / "best_weights" / "policy.npz") as weights:
         sizes = [weights["W0"].shape[0]] + [weights[f"W{i}"].shape[1] for i in range(len(weights.files)) if f"W{i}" in weights]
         sizes.append(weights["Wa"].shape[1])
@@ -104,7 +112,7 @@ def training_notes(source: Path, run_dir: Path) -> str:
     lines += [
         f"- PPO settings: gamma {config.get('gamma')}, GAE lambda {config.get('gae_lambda')}, "
         f"learning rate {config.get('lr')}, {config.get('n_epochs')} epochs, batch {config.get('batch_size')}.",
-        "- Checkpoint chosen by the lowest mean J on the 30 public validation maps (official evaluate_one + scorer).",
+        f"- We evaluated mean J on {map_count} maps (`{eval_sets}`) with the official evaluate_one and scorer.",
     ]
     if best:
         lines.append(f"- This checkpoint: {best.get('tag')} after {best.get('steps'):,} training steps; "
