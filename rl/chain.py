@@ -32,17 +32,20 @@ V8_REF = "C:/Users/DELL/rr_runs/agent_v8_ref"          # the uploaded v8 ZIP, ex
 V8_SELECT_ROWS = "C:/Users/DELL/rr_runs/compare/baseline_fresh_select.json"
 
 # name, minutes, start ("best" or "v8"), and train_progressive options. hidden / gamma not given = the best's.
+# 2026-12-18 17:00, user-approved "bolder" plan: the fresh_check gate now throws away bad or lucky stages, so
+# the stages take bigger steps (lr-col x2.5), a weaker pull back to v8 (kl x1/4) and more failed-map replay (0.5).
 STAGES = [
-    dict(name="s1_cont128", minutes=120, start="best", lr_col=6e-5, kl=0.2),
-    dict(name="s2_gru256", minutes=150, start="v8", hidden=256, gamma=1.0, lr_col=6e-5, kl=0.2),
-    dict(name="s3_gamma999", minutes=120, start="best", gamma=0.999, lr_col=6e-5, kl=0.2),
-    dict(name="s4_unfreeze", minutes=120, start="best", lr_col=4e-5, kl=0.2, lr_base=3e-6, unfreeze_after=20),
-    dict(name="s5_cont", minutes=120, start="best", lr_col=4e-5, kl=0.2),
-    dict(name="s6_polish", minutes=90, start="best", lr_col=2e-5, kl=0.3),
+    dict(name="s1_bold128", minutes=110, start="best", lr_col=1.5e-4, kl=0.05, replay=0.5),
+    dict(name="s2_gru256", minutes=150, start="v8", hidden=256, gamma=1.0, lr_col=1.5e-4, kl=0.05, replay=0.5),
+    dict(name="s3_gamma999", minutes=120, start="best", gamma=0.999, lr_col=1e-4, kl=0.05, replay=0.5),
+    dict(name="s4_unfreeze", minutes=120, start="best", lr_col=1e-4, kl=0.05, lr_base=1e-5, unfreeze_after=20,
+         replay=0.5),
+    dict(name="s5_cont", minutes=120, start="best", lr_col=1e-4, kl=0.05, replay=0.5),
+    dict(name="s6_polish", minutes=90, start="best", lr_col=4e-5, kl=0.1, replay=0.3),
 ]
 CHECK_DIFF, CHECK_Z = -0.02, -2.0       # second opinion on fresh_check: paired diff or z vs the best so far
 COMMON = ["--workers", "18", "--envs-per-worker", "2", "--eval-sets", "fresh_select", "--eval-minutes", "20",
-          "--mix", "0.25,0.35,0.40", "--replay-share", "0.3"]
+          "--mix", "0.25,0.35,0.40"]
 
 
 def run_best(run: Path) -> dict | None:
@@ -103,7 +106,8 @@ def main() -> int:
         run = out / st["name"]
         cmd = [PY, "-u", "rl/train_progressive.py", "--out", str(run), "--minutes", str(st["minutes"]), *COMMON,
                "--seed", str(31 + 10 * i + 1000 * state["launches"]), "--hidden", str(hidden), "--gamma", str(gamma),
-               "--lr-col", str(st["lr_col"]), "--kl-v8-coef", str(st["kl"])]
+               "--lr-col", str(st["lr_col"]), "--kl-v8-coef", str(st["kl"]),
+               "--replay-share", str(st.get("replay", 0.3))]
         if st["start"] == "best":
             if hidden != best["hidden"]:
                 raise SystemExit(f"stage {st['name']}: cannot start from a {best['hidden']}-unit network")
