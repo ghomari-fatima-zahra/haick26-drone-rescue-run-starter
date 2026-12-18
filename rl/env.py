@@ -17,7 +17,9 @@ The official V2 environment (DroneRescueTrainingV2Env) with three training-only 
    * after both mandatory sites: the distance to the nearest unserved optional site;
    * a small value for every optional site not served yet;
    * damage (more is worse);
-   * altitude (higher is better, up to the 25 m ceiling: most buildings are lower than that).
+   * altitude (higher is better, up to the 25 m ceiling: most buildings are lower than that);
+   * battery left (from v4): before feasibility the "J now" reward ignores energy, and an empty battery
+     only hurts much later; v3 wasted battery climbing up and down and 20% of flights ran dry.
    The extra reward is Phi(after) - Phi(before): it adds up to Phi(end) - Phi(start), so a loop
    earns nothing and it cannot be farmed. Sites marked "failed" after a crash still count as
    not served, so crashing never pays. Phi does not depend on the site the network selects.
@@ -93,6 +95,7 @@ class Shaping:
     damage_weight: float = 0.5          # per unit of damage (body + mean of front / side / rear)
     altitude_weight: float = 0.3        # for flying high, linear up to altitude_cap
     altitude_cap: float = 25.0          # the official ceiling
+    battery_weight: float = 0.0         # per unit of battery left (0.5 from v4: wasted battery costs at once)
     name_bonus: float = 0.1             # when a site is served while the network has it selected
 
 
@@ -128,6 +131,7 @@ def potential(observation: Mapping[str, Any], shaping: Shaping) -> float:
     phi -= shaping.damage_weight * (
         float(damage["body"]) + (float(damage["front"]) + float(damage["side"]) + float(damage["rear"])) / 3.0
     )
+    phi += shaping.battery_weight * float(drone["battery"])
     altitude = min(max(float(drone["position"][2]), 0.0), shaping.altitude_cap)
     phi += shaping.altitude_weight * altitude / shaping.altitude_cap
     return phi

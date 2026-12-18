@@ -29,12 +29,12 @@ from rl.env import INPUTS, Shaping, make_env, potential, tour_length  # noqa: E4
 from policy_numpy import extra_features  # noqa: E402  (rl.env put rl/agent_template on the path)
 from rescue_run.env.training_v2_adapter import TrainingV2ActionAdapter  # noqa: E402
 
-S = Shaping()
+S = Shaping(battery_weight=0.5)
 MANDATORY = (1, 2)
 
 
 def situation(positions=((50.0, 0.0), (120.0, 0.0), (60.0, 0.0), (130.0, 0.0), (140.0, 0.0), (150.0, 0.0)),
-              status=("pending",) * 6, damage=0.0, target=None, altitude=5.0):
+              status=("pending",) * 6, damage=0.0, target=None, altitude=5.0, battery=0.8):
     """A fake raw observation: 6 sites (ids 1-6; sites 1 and 2 are mandatory)."""
     deliveries = [
         {"id": task_id, "status": status[slot], "mandatory": task_id in MANDATORY,
@@ -43,7 +43,7 @@ def situation(positions=((50.0, 0.0), (120.0, 0.0), (60.0, 0.0), (130.0, 0.0), (
     ]
     return {
         "mission": {"current_target": target, "deliveries": deliveries},
-        "drone": {"position": (20.0, 90.0, altitude),
+        "drone": {"position": (20.0, 90.0, altitude), "battery": battery,
                   "damage": {"front": damage, "side": damage, "rear": damage, "body": damage}},
     }
 
@@ -72,6 +72,7 @@ def part_a() -> bool:
         ("A crash (all sites marked failed, damaged) never pays",
          p(situation(status=("failed",) * 6, damage=1.0)) < p(situation())),
         ("More damage is worse", p(situation(damage=0.2)) < p(situation(damage=0.0))),
+        ("Using battery is worse", p(situation(battery=0.7)) < p(situation(battery=0.8))),
         ("The selected site (or HOLD) does not change the hint", p(situation(target=4)) == p(situation(target=None))),
         ("A loop (10 m east then back) earns exactly zero",
          math.isclose((p(moved(10)) - p(moved(0))) + (p(moved(0)) - p(moved(10))), 0.0, abs_tol=1e-12)),
@@ -88,7 +89,7 @@ def part_a() -> bool:
 
 def part_b_and_c(flights=((1000, "easy"), (1001, "easy"), (None, "medium"), (None, "hard"))) -> bool:
     print("\nPart B + C: random-action flights on the real simulator")
-    env = make_env("train", rank=0, seed=0, difficulty_mix=(1, 1, 1), official_share=0.0)
+    env = make_env("train", rank=0, seed=0, difficulty_mix=(1, 1, 1), official_share=0.0, battery_weight=0.5)
     rng = np.random.default_rng(0)
     print(f"  {'Map':>8} | {'End':<16} | {'Served':>6} | {'J':>6} | {'J-now sum':>9} | {'Hint sum':>8} | "
           f"{'Inputs':>6} | {'Same as submission':>18} | {'Steps/s':>7}")
