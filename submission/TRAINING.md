@@ -20,7 +20,7 @@ There is no hand-written navigation, task-selection or safety rule in this submi
   and a small bonus when the served site was the one the network had selected.
 - PPO settings: gamma 0.995, GAE lambda 0.95, learning rate 0.0002, 10 epochs, batch 1024.
 - Checkpoint chosen by the lowest mean J on the 30 public validation maps (official evaluate_one + scorer).
-- This checkpoint: step_0003496352 after 3,496,352 training steps; validation mean J 0.9131, feasible 63%.
+- This checkpoint: step_0004725056 after 4,725,056 training steps; validation mean J 0.8010, feasible 77%.
 
 Training code and full logs (config, progress, evaluations) are kept by the team and can be
 shared with the organizers on request.
