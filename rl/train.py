@@ -57,6 +57,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--workers", type=int, default=16, help="worker processes (they also score)")
     p.add_argument("--envs-per-worker", type=int, default=2, help="environments in each worker process")
     p.add_argument("--eval-minutes", type=float, default=8.0, help="score on val every N minutes")
+    p.add_argument("--eval-sets", default="val,sample", help="public seed sets scored at every evaluation")
     p.add_argument("--resume", type=Path, default=None, help="run folder to continue from (uses last_model.zip)")
     p.add_argument("--no-curriculum", action="store_true", help="all difficulties from the start")
     p.add_argument("--seed", type=int, default=0)
@@ -80,6 +81,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--optional-site-value", type=float, default=0.1)
     p.add_argument("--damage-weight", type=float, default=0.5)
     p.add_argument("--altitude-weight", type=float, default=0.3)
+    p.add_argument("--full-route", action="store_true", help="route hint through all 6 sites (v5)")
     p.add_argument("--battery-weight", type=float, default=0.5, help="hint value per unit of battery left")
     p.add_argument("--name-bonus", type=float, default=0.1, help="bonus when the served site was the selected one")
     p.add_argument("--official-share", type=float, default=0.25,
@@ -110,7 +112,7 @@ def main() -> int:
     from stable_baselines3.common.vec_env import VecMonitor, VecNormalize
 
     from rl.env import make_env
-    from rl.evaluate import summarize, val_seeds
+    from rl.evaluate import eval_seeds, summarize
     from rl.export import build_agent_dir, max_export_error
     from rl.vec import LightSubprocVecEnv
 
@@ -131,6 +133,7 @@ def main() -> int:
         damage_weight=args.damage_weight,
         altitude_weight=args.altitude_weight,
         battery_weight=args.battery_weight,
+        full_route=args.full_route,
         name_bonus=args.name_bonus,
     )
     first_mix = (1 / 3, 1 / 3, 1 / 3) if args.no_curriculum else curriculum_mix(0.0)
@@ -141,7 +144,8 @@ def main() -> int:
         for i in range(n_envs)
     ]
     log(f"Starting {args.workers} worker processes x {args.envs_per_worker} environments (training + scoring) ...")
-    seeds = val_seeds()
+    seeds = eval_seeds(args.eval_sets)
+    log(f"Scoring on {len(seeds)} maps ({args.eval_sets}) at every evaluation")
     workers = LightSubprocVecEnv(env_fns, envs_per_worker=args.envs_per_worker)
     venv = VecMonitor(workers)
 

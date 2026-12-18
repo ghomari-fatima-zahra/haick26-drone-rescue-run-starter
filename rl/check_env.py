@@ -30,6 +30,21 @@ from policy_numpy import extra_features  # noqa: E402  (rl.env put rl/agent_temp
 from rescue_run.env.training_v2_adapter import TrainingV2ActionAdapter  # noqa: E402
 
 S = Shaping(battery_weight=0.5)
+F = Shaping(battery_weight=0.5, full_route=True, optional_per_meter=0.003)
+_P = ((50.0, 0.0), (120.0, 0.0), (60.0, 0.0), (130.0, 0.0), (140.0, 0.0), (150.0, 0.0))
+ROUTE_CASES = [  # (positions, status after the serve, index of the site just served); drone 4.9 m from it
+    (((4.9, 0.0), (70.0, 0.0), (10.0, 0.0), (80.0, 0.0), (90.0, 0.0), (100.0, 0.0)), ("served",) + ("pending",) * 5, 0),
+    (((-60.0, 0.0), (4.9, 0.0), (10.0, 30.0), (20.0, 0.0), (30.0, 0.0), (40.0, 0.0)), ("served", "served") + ("pending",) * 4, 1),
+    (((-60.0, 0.0), (-50.0, 0.0), (4.9, 0.0), (20.0, 0.0), (30.0, 0.0), (40.0, 0.0)), ("served",) * 3 + ("pending",) * 3, 2),
+]
+
+
+def route_jump_ok(positions, status_after, k) -> bool:
+    """Phi after serving site k minus Phi just before = the optional-site value (or 0), up to 5 m of route."""
+    status_before = tuple("pending" if i == k else v for i, v in enumerate(status_after))
+    jump = potential(situation(positions, status_after), F) - potential(situation(positions, status_before), F)
+    expected = F.optional_site_value if k >= 2 else 0.0
+    return abs(jump - expected) <= 5.0 * max(F.per_meter, F.optional_per_meter) + 1e-9
 MANDATORY = (1, 2)
 
 
@@ -73,6 +88,10 @@ def part_a() -> bool:
          p(situation(status=("failed",) * 6, damage=1.0)) < p(situation())),
         ("More damage is worse", p(situation(damage=0.2)) < p(situation(damage=0.0))),
         ("Using battery is worse", p(situation(battery=0.7)) < p(situation(battery=0.8))),
+        ("Full route: serving a site (mandatory or optional) never makes the route hint jump",
+         all(route_jump_ok(pos, st, k) for pos, st, k in ROUTE_CASES)),
+        ("Full route: flying 10 m toward the first site earns 10 x per_meter", math.isclose(
+            potential(moved(10), F) - potential(moved(0), F), 10 * F.per_meter)),
         ("The selected site (or HOLD) does not change the hint", p(situation(target=4)) == p(situation(target=None))),
         ("A loop (10 m east then back) earns exactly zero",
          math.isclose((p(moved(10)) - p(moved(0))) + (p(moved(0)) - p(moved(10))), 0.0, abs_tol=1e-12)),

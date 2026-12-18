@@ -39,6 +39,15 @@ def run_job(agent_file: str, seed: int, difficulty: str) -> dict:
                 seconds=round(time.time() - t0, 1), error=error)
 
 
+def eval_seeds(names: str = "val") -> list[tuple[int, str]]:
+    """Seeds of one or more public sets, e.g. "val" (30 maps) or "val,sample" (55 maps)."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import evaluate_local as ev
+
+    return [pair for name in names.split(",") for pair in ev.public_seeds(name.strip())]
+
+
 def val_seeds() -> list[tuple[int, str]]:
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))

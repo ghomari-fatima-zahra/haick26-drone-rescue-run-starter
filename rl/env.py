@@ -18,6 +18,8 @@ The official V2 environment (DroneRescueTrainingV2Env) with three training-only 
    * a small value for every optional site not served yet;
    * damage (more is worse);
    * altitude (higher is better, up to the 25 m ceiling: most buildings are lower than that);
+   * v5 ("full route"): the first two items become one: the best route through the unserved mandatory
+     sites, then on through every unserved optional site (optional meters weigh optional_per_meter);
    * battery left (from v4): before feasibility the "J now" reward ignores energy, and an empty battery
      only hurts much later; v3 wasted battery climbing up and down and 20% of flights ran dry.
    The extra reward is Phi(after) - Phi(before): it adds up to Phi(end) - Phi(start), so a loop
@@ -96,6 +98,7 @@ class Shaping:
     altitude_weight: float = 0.3        # for flying high, linear up to altitude_cap
     altitude_cap: float = 25.0          # the official ceiling
     battery_weight: float = 0.0         # per unit of battery left (0.5 from v4: wasted battery costs at once)
+    full_route: bool = False            # v5: the route hint goes on through all optional sites (see route_length)
     name_bonus: float = 0.1             # when a site is served while the network has it selected
 
 
@@ -113,6 +116,39 @@ def tour_length(points: Sequence[tuple[float, float]]) -> float:
     return best
 
 
+def _tour_from(start: tuple[float, float], points: Sequence[tuple[float, float]]) -> tuple[float, tuple[float, float]]:
+    """Shortest path from start through all points; returns (length, end point)."""
+    if not points:
+        return 0.0, start
+    best, end = math.inf, start
+    for order in itertools.permutations(points):
+        x, y = start
+        total = 0.0
+        for px, py in order:
+            total += math.hypot(px - x, py - y)
+            x, y = px, py
+        if total < best:
+            best, end = total, (x, y)
+    return best, end
+
+
+def route_length(mandatory: Sequence[tuple[float, float]], optional: Sequence[tuple[float, float]],
+                 per_meter: float, optional_per_meter: float) -> float:
+    """Weighted length of the best route: the drone (0, 0) -> every mandatory site -> every optional site.
+
+    Serving a site never makes this jump: the route simply continues from the site just served."""
+    best = math.inf
+    for order in itertools.permutations(mandatory) if mandatory else [()]:
+        x = y = 0.0
+        length = 0.0
+        for px, py in order:
+            length += math.hypot(px - x, py - y)
+            x, y = px, py
+        rest, _ = _tour_from((x, y), optional)
+        best = min(best, per_meter * length + optional_per_meter * rest)
+    return best
+
+
 def potential(observation: Mapping[str, Any], shaping: Shaping) -> float:
     """Phi of one raw simulator observation (higher is better). Uses the current state only."""
     mandatory: list[tuple[float, float]] = []
@@ -122,9 +158,12 @@ def potential(observation: Mapping[str, Any], shaping: Shaping) -> float:
             continue
         rx, ry = task["relative_position"]
         (mandatory if task["mandatory"] else optional).append((float(rx), float(ry)))
-    phi = -shaping.per_meter * tour_length(mandatory)
-    if not mandatory and optional:
-        phi -= shaping.optional_per_meter * min(math.hypot(px, py) for px, py in optional)
+    if shaping.full_route:
+        phi = -route_length(mandatory, optional, shaping.per_meter, shaping.optional_per_meter)
+    else:
+        phi = -shaping.per_meter * tour_length(mandatory)
+        if not mandatory and optional:
+            phi -= shaping.optional_per_meter * min(math.hypot(px, py) for px, py in optional)
     phi -= shaping.optional_site_value * len(optional)
     drone = observation["drone"]
     damage = drone["damage"]
