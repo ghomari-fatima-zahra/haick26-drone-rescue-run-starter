@@ -43,13 +43,15 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - Score any agent: `.venv/Scripts/python tools/eval_parallel.py --agent-file <folder>/agent.py --seed-set val`
 - Package: `.venv/Scripts/python rl/promote.py runs/<name>/best_agent --name vN`, then the printed official `evaluate_local.py` check on the extracted folder.
 
-## Status (2026-12-18 06:55)
+## Status (2026-12-18 07:20)
 - Board (photo): score ~ 100 x (2 - J) / 2; top teams 91-92 (J ~0.16); our v1 got 1.3. Deadline: user says "still far" (unknown time).
-- Upload now: `dist/submission.zip` = **v6** (rr_runs/v6 step 11,401,056): val+sample J 0.595, official sample 0.476 (92% feasible), holdout 0.754, holdout2 0.687 (77%).
-- Run folders are now OUTSIDE OneDrive: `C:/Users/DELL/rr_runs/` (OneDrive sync slowed training 3x; its sync process was stopped at the user's request).
-- What worked: J-now reward; altitude hint (flies at ~24 m); battery hint 0.5 (stopped battery waste); v6 = lr 1e-4, n_steps 512, batch 2048 (steady, from 0.97 to 0.56 on 55 maps in 85 min).
+- Upload now: `dist/submission.zip` = **v7** (rr_runs/v7 step 13,283,680): 115-map J 0.587, official sample 0.466 (92% feasible, no errors), holdout2 0.573 (85%). v6 for comparison: holdout2 0.687 (77%).
+- Best network to continue from: v7 run step 14,245,024 (115-map J 0.549, 87% feasible). In the new-PC handoff ZIP it is `../training_runs/resume_v7_best/`.
+- Run folders are OUTSIDE OneDrive (`C:/Users/DELL/rr_runs/` on the laptop): cloud sync slowed training 3x.
+- What worked: J-now reward; altitude hint (flies at ~24 m); battery hint (stopped battery waste); lr 1e-4, n_steps 512, batch 2048 (steady); v7 optional-site reward (optional_per_meter 0.004, optional_site_value 0.25, battery 0.25): 4.0-4.2/6 sites served, 6.5 m/s.
 - What failed: full-route hint (v5 run): chased optional sites, mandatory fell; acting with sampled noise: no real gain.
-- Gap to the top: feasibility 77-92% (need ~100%), only ~2.5/6 sites served (coverage = 40% of J), slow (~5 m/s).
-- v7 (started 06:43, rr_runs/v7): from v6 best, optional_per_meter 0.004, optional_site_value 0.25, battery 0.25; selects on 115 maps (val, sample, holdout). Early: 3.8/6 sites, 86% feasible.
-- Selection: holdout (seeds 20000-22019) and holdout2 (30000-32019) are our own generated maps; holdout2 is for final confirmation only. `rl/score.py <agent_dirs> --sets holdout2`.
+- Problem now: after step 14.2M, v7 runs out of battery on 12-15 of 115 maps (each one is infeasible, J >= 1.25), so its 115-map score went back up to 0.67.
+- Next run v8: resume from the v7 best with `--reserve-weight 0.5` (low-battery warning, already in rl/env.py and checked by rl/check_env.py). Command in the handoff's NEW_PC_SETUP.md.
+- Gap to the top: feasibility 85-92% (need ~100%), ~4/6 sites served (coverage = 40% of J), slow (~6.5 m/s).
+- Selection: choose on 115 maps (val, sample, holdout = seeds 20000-22019); confirm on holdout2 (30000-32019) only before packaging: `rl/score.py <agent_dirs> --sets holdout2`. A new version must beat v7's 0.573 there.
 - Open questions for organizers: deadline and time zone, submissions per day, whether the deleted `train/` kit may still be used.
