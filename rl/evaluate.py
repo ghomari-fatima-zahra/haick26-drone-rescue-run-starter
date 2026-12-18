@@ -50,7 +50,7 @@ def eval_seeds(names: str = "val") -> list[tuple[int, str]]:
     pairs: list[tuple[int, str]] = []
     for name in (n.strip() for n in names.split(",")):
         own = {"holdout": HOLDOUT, "holdout2": HOLDOUT2, "fresh_select": FRESH_SELECT, "fresh_confirm": FRESH_CONFIRM,
-               "fresh_confirm2": FRESH_CONFIRM2}
+               "fresh_confirm2": FRESH_CONFIRM2, "fresh_check": FRESH_CHECK}
         pairs += own[name] if name in own else ev.public_seeds(name)
     return pairs
 
@@ -98,6 +98,10 @@ FRESH_CONFIRM = ([(50000 + i, "easy") for i in range(100)] + [(51000 + i, "mediu
 # A second one-time confirmation set (overnight chain, rl/chain.py), never looked at before its final check.
 FRESH_CONFIRM2 = ([(60000 + i, "easy") for i in range(100)] + [(61000 + i, "medium") for i in range(100)]
                   + [(62000 + i, "hard") for i in range(100)])
+# Second opinion for the overnight chain (rl/chain.py): a stage that won on fresh_select must also beat the
+# best so far here, so a lucky fresh_select score cannot be kept.
+FRESH_CHECK = ([(70000 + i, "easy") for i in range(100)] + [(71000 + i, "medium") for i in range(100)]
+               + [(72000 + i, "hard") for i in range(100)])
 
 
 # ---- detailed scoring (rl/train_progressive.py) -----------------------------------------------------------

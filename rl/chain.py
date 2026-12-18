@@ -4,8 +4,10 @@
 
 Each stage is one rl/train_progressive.py run, chosen on the 300 fresh_select maps. It starts from the BEST
 agent so far (its checkpoint, same network, critic kept) or, for a new network size, from Agent v8 itself
-(column 2 = 0, Stage 0 identity check, critic warm-up). A stage is KEPT only if its best fresh_select J is
-lower than the best so far: a bad stage can never replace a good one. A gamma change gets a fresh critic
+(column 2 = 0, Stage 0 identity check, critic warm-up). A stage is KEPT only if (1) its best fresh_select J is
+lower than the best so far AND (2) on 300 other maps (fresh_check) it beats the best so far, map by map:
+paired diff <= -0.02 or z <= -2. Rule 2 stops a lucky fresh_select score (the best of many evals on the same
+maps) from being kept: a bad or merely lucky stage can never replace a good one. A gamma change gets a fresh critic
 (the critic's values depend on gamma); the reward never changes.
 
 At the end the best agent is compared with Agent v8, map by map (rl/compare.py), on fresh_select, on
@@ -38,7 +40,8 @@ STAGES = [
     dict(name="s5_cont", minutes=120, start="best", lr_col=4e-5, kl=0.2),
     dict(name="s6_polish", minutes=90, start="best", lr_col=2e-5, kl=0.3),
 ]
-COMMON = ["--workers", "18", "--envs-per-worker", "2", "--eval-sets", "fresh_select", "--eval-minutes", "10",
+CHECK_DIFF, CHECK_Z = -0.02, -2.0       # second opinion on fresh_check: paired diff or z vs the best so far
+COMMON = ["--workers", "18", "--envs-per-worker", "2", "--eval-sets", "fresh_select", "--eval-minutes", "20",
           "--mix", "0.25,0.35,0.40", "--replay-share", "0.3"]
 
 
@@ -110,13 +113,23 @@ def main() -> int:
         with (out / f"{st['name']}.console.log").open("w", encoding="utf-8") as console:
             code = subprocess.run(cmd, cwd=ROOT, stdout=console, stderr=subprocess.STDOUT).returncode
         result = run_best(run)
-        kept = bool(code == 0 and result is not None and result["J"] < best["J"])
         if result is None:
+            kept = False
             log(f"Stage {st['name']} ended with code {code} and no result: skipped")
         else:
-            log(f"Stage {st['name']} (exit {code}): best {result['J']:.4f} at {result['tag']} vs best so far "
-                f"{best['J']:.4f} -> {'KEPT (new best)' if kept else 'not kept'}")
-            state["history"].append(dict(stage=st["name"], **result, kept=kept))
+            check = second_opinion(result["agent"], best["agent"], st["name"], out)
+            select_ok = code == 0 and result["J"] < best["J"]
+            check_ok = check["diff"] <= CHECK_DIFF or check["z"] <= CHECK_Z
+            kept = bool(select_ok and check_ok)
+            log(f"Stage {st['name']} (exit {code}): fresh_select best {result['J']:.4f} at {result['tag']} vs best "
+                f"so far {best['J']:.4f} ({'lower' if select_ok else 'NOT lower'}); fresh_check paired vs best so far: "
+                f"{check['mean_J']:.4f} vs {check['ref_J']:.4f}, diff {check['diff']:+.4f}, z {check['z']:+.2f}, "
+                f"flips worse {check['flips_worse']} / better {check['flips_better']} "
+                f"({'passes' if check_ok else 'FAILS'} diff <= {CHECK_DIFF} or z <= {CHECK_Z}) "
+                f"-> {'KEPT (new best)' if kept else 'not kept'}")
+            state["history"].append(dict(stage=st["name"], **result, kept=kept,
+                                         check={k: check[k] for k in ("mean_J", "ref_J", "diff", "z", "flips_worse",
+                                                                      "flips_better", "errors")}))
             if kept:
                 state["best"] = result
         state["done"].append(st["name"])
@@ -126,13 +139,22 @@ def main() -> int:
     return 0
 
 
-def compare(agent: str, sets: str, out: Path, load: list[str]) -> dict:
-    cmd = [PY, "rl/compare.py", "--ref", V8_REF, agent, "--sets", sets, "--procs", "18",
-           "--save", str(out / f"rows_{sets}.json")]
+def second_opinion(agent: str, best_agent: str, name: str, out: Path) -> dict:
+    """Paired fresh_check comparison of a stage's best agent against the best agent so far (rows of earlier
+    checks are reused, so the best so far is flown only once)."""
+    earlier = sorted(str(f) for f in out.glob("check_*.json"))
+    return compare(agent, "fresh_check", out, earlier, ref=best_agent, save=out / f"check_{name}.json",
+                   text_file=out / f"check_{name}.txt")
+
+
+def compare(agent: str, sets: str, out: Path, load: list[str], ref: str = V8_REF, save: Path | None = None,
+            text_file: Path | None = None) -> dict:
+    cmd = [PY, "rl/compare.py", "--ref", ref, agent, "--sets", sets, "--procs", "18",
+           "--save", str(save or out / f"rows_{sets}.json")]
     for f in load:
         cmd += ["--load", f]
     text = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True).stdout
-    (out / f"compare_{sets}.txt").write_text(text, encoding="utf-8")
+    (text_file or out / f"compare_{sets}.txt").write_text(text, encoding="utf-8")
     line = next(l for l in text.splitlines() if l.startswith("JSON "))
     return json.loads(line[5:])[agent]
 
