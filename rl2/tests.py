@@ -157,10 +157,43 @@ def test_export_and_official_eval() -> None:
     print("5. evaluation path OK")
 
 
+def test_hint_sums() -> None:
+    """With the v13 guidance, a flight's reward sums to exactly (2 - J) + Phi(end) - Phi(start) + name bonuses
+    (legacy potential hint, distances around tall buildings), on official maps flown by v8 (a learned policy,
+    test input only) and on random-action flights."""
+    from rl2.env import HINT_PRESETS, make_env
+    from rl.env import potential
+
+    sys.path.insert(0, str(ROOT / "rl" / "agent_template"))
+    import policy_numpy
+
+    params = policy_numpy.load_params(ROOT / "submission" / "best_weights" / "policy.npz")
+    rng = np.random.default_rng(5)
+    for ep, (seed, difficulty, pilot) in enumerate(((1000, "easy", "v8"), (3007, "hard", "v8"), (2003, "medium", "random"))):
+        env = make_env(rank=ep, seed=7, hint=HINT_PRESETS["v13"])
+        obs, _ = env.reset(options={"map_seed": seed, "difficulty": difficulty})
+        assert env._geo is not None, "geodesic map missing"
+        phi_start = env._phi
+        assert abs(phi_start - potential(env._raw(), env.shaping, env._geo)) < 1e-12
+        total, done, info = 0.0, False, {}
+        while not done:
+            action = (policy_numpy.policy_action(params, obs) if pilot == "v8"
+                      else rng.uniform(-1, 1, size=10).astype(np.float32))
+            obs, r, done, info = env.step(action)
+            total += r
+        expected = 2.0 - info["J"] + (env._phi - phi_start) + env.shaping.name_bonus * info["named"]
+        assert abs(total - expected) < 1e-6, (total, expected, info)
+        assert abs(info["hint"] - (total - (2.0 - info["J"]))) < 1e-6
+        print(f"  hint {pilot} flight {seed}: return {total:+.4f} = (2 - J {info['J']:.4f}) + hint {info['hint']:+.4f} "
+              f"| {info['status']}, sites {info['served']}, named {info['named']}")
+    print("6. guided reward sums OK")
+
+
 if __name__ == "__main__":
     import tools.fast_sim  # noqa: F401
 
     test_masking_and_replay()
     test_export_and_official_eval()
     test_reward_sums()
+    test_hint_sums()
     print("ALL CHECKS PASSED")

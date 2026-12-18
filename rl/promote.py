@@ -35,8 +35,13 @@ FILES = ("agent.py", "policy_numpy.py", "best_weights/policy.npz")
 PROGRESSIVE_FILES = ("agent.py", "progressive_policy.py", "weights/policy.npz")   # rl/train_progressive.py
 
 
+RNN_FILES = ("agent.py", "rnn_policy.py", "weights/policy.npz")   # rl2/ppo.py (recurrent agent from zero)
+
+
 def files_of(source: Path) -> tuple[str, ...]:
-    return PROGRESSIVE_FILES if (source / "progressive_policy.py").is_file() else FILES
+    if (source / "progressive_policy.py").is_file():
+        return PROGRESSIVE_FILES
+    return RNN_FILES if (source / "rnn_policy.py").is_file() else FILES
 NOTES = "TRAINING.md"
 MAX_BYTES = 20 * 1024 * 1024
 MAX_FILES = 200

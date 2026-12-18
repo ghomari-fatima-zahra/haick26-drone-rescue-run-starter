@@ -50,6 +50,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--torch-threads", type=int, default=6)
     # reward and maps
     p.add_argument("--reward", choices=("jnow", "official"), default="jnow")
+    p.add_argument("--hint", choices=("none", "v13"), default="none",
+                   help="training guidance in the reward (rl2/env.py HINT_PRESETS); the submission stays pure")
     p.add_argument("--official-share", type=float, default=0.25)
     p.add_argument("--curriculum-steps", type=float, default=6e6,
                    help="easy only for the first 25%%, then more medium/hard, final --mix after this many steps")
@@ -127,6 +129,7 @@ def append_csv(path: Path, record: dict) -> None:
 
 def main() -> int:
     args = parse_args()
+    reward_key = args.reward if args.hint == "none" else f"{args.reward}+hint:{args.hint}"   # resume safety
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)  # stay awake while training
@@ -168,7 +171,7 @@ def main() -> int:
         ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
         if ckpt["net"] != net.to_dict():
             raise SystemExit(f"--resume: network differs: {ckpt['net']} vs {net.to_dict()}")
-        if ckpt["reward"] != args.reward:
+        if ckpt["reward"] != reward_key:
             raise SystemExit("--resume with a different reward would break the critic: start a new run")
         model.load_state_dict(ckpt["model"])
         optimizer.load_state_dict(ckpt["optimizer"])
@@ -191,7 +194,11 @@ def main() -> int:
     mix = curriculum(steps, args.curriculum_steps, args.mix)
     log(f"Starting {args.workers} workers x {args.envs_per_worker} envs, reward {args.reward}, mix {mix}; "
         f"selection maps: {len(seeds)} ({args.eval_sets})")
-    venv = VecEnv(args.workers, args.envs_per_worker, args.seed + steps, args.reward, mix, args.official_share)
+    from rl2.env import HINT_PRESETS
+    hint = HINT_PRESETS.get(args.hint)
+    log(f"Training guidance: {args.hint} {hint or ''}")
+    venv = VecEnv(args.workers, args.envs_per_worker, args.seed + steps, args.reward, mix, args.official_share,
+                  hint=hint)
     obs = venv.reset()
     starts = np.ones(E, dtype=np.float32)
     ha, hc = model.zero_state(E), model.zero_state(E)
@@ -220,7 +227,7 @@ def main() -> int:
 
     def save_checkpoint(path: Path) -> None:
         torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "steps": steps,
-                    "net": net.to_dict(), "reward": args.reward, "gamma": args.gamma, "args": config,
+                    "net": net.to_dict(), "reward": reward_key, "gamma": args.gamma, "args": config,
                     "torch_rng": torch.get_rng_state(), "best_j": best_j}, path)
 
     def evaluate() -> None:
@@ -378,6 +385,7 @@ def main() -> int:
                     return float(np.mean([r[key] for r in rows]))
                 record.update({
                     "train_J": mean("J"), "train_feasible": mean("feasible"), "train_return": mean("return"),
+                    "train_hint": mean("hint"),
                     "served": mean("served"), "mandatory": mean("mandatory"), "coverage": mean("coverage"),
                     "named": sum(r["named"] for r in rows) / max(1, sum(r["served"] for r in rows)),
                     "switches": mean("switches"), "still": mean("still"), "speed": mean("speed"),
@@ -394,7 +402,8 @@ def main() -> int:
                         f"mand {record.get('mandatory', 0):.2f} sites {record.get('served', 0):.2f} "
                         f"{record.get('speed', 0):.1f} m/s alt {record.get('altitude', 0):.1f} "
                         f"sw {record.get('switches', 0):.0f} still {record.get('still', 0):.0%} "
-                        f"bat {record.get('battery_fail', 0):.0%} oob {record.get('out_of_bounds', 0):.0%}")
+                        f"bat {record.get('battery_fail', 0):.0%} oob {record.get('out_of_bounds', 0):.0%} "
+                        f"succ {record.get('success', 0):.0%} hint {record.get('train_hint', 0):+.2f}")
                 log(f"{steps:>11,} st | {rate:,.0f} st/s | {elapsed / 60:5.1f} min | roll {rollout_seconds:.1f}s "
                     f"upd {update_seconds:.1f}s ep {epochs_done} | kl {record['kl']:.4f} clip {record['clipfrac']:.2f} "
                     f"ent {record['ent_task']:.2f}/{record['ent_ctrl']:.2f} adv {record['adv_std']:.3f} EV {ev:.2f} | {text}")

@@ -15,6 +15,12 @@ The official V2 environment (DroneRescueTrainingV2Env) with only these training-
    (rl2/agent_template/rnn_policy.extra_features: the same code the submission runs).
 4. The 120 s time limit is a real end of the task (time left is an input), so it is marked terminal.
 
+5. Optional TRAINING GUIDANCE (hint=..., 2026-12-18 evening, user decision; the rules allow guidance in the
+   training reward, only the submitted policy must be learned): the tested potential hint of rl/env.py
+   (Shaping, legacy mode Phi(after) - Phi(before)): remaining tour through the mandatory sites measured AROUND
+   tall buildings (geodesic, from the episode's own map: training reward only, never an input), then the
+   nearest optional site, 0.1 per optional site, battery, damage, altitude, name bonus. hint=None = pure J-now.
+
 Episode statistics for monitoring only (never part of the reward) are returned in `info` at the end.
 """
 
@@ -48,6 +54,11 @@ OFFICIAL_TRAIN_SEEDS = {
 RANDOM_SEED_RANGE = (100_000, 10_000_000)
 INPUTS = OBSERVATION_DIM + EXTRA_INPUTS
 
+# The proven v4/v6/v13 guidance (rl/env.py Shaping): tour 0.004/m around tall buildings, nearest optional
+# 0.001/m, 0.1 per optional site, battery 0.5, damage 0.5, altitude 0.3, name bonus 0.1.
+HINT_PRESETS = {"v13": dict(per_meter=0.004, optional_per_meter=0.001, optional_site_value=0.1, battery_weight=0.5,
+                            damage_weight=0.5, altitude_weight=0.3, name_bonus=0.1, geodesic=True)}
+
 
 def j_now(base: DroneRescueTrainingV2Env) -> float:
     """Official J if the flight ended now (official metric and scorer functions)."""
@@ -58,8 +69,15 @@ def j_now(base: DroneRescueTrainingV2Env) -> float:
 class PureRLEnv(gym.Wrapper):
     def __init__(self, env: DroneRescueTrainingV2Env, reward_mode: str = "jnow",
                  difficulty_mix: Sequence[float] = (1.0, 0.0, 0.0), seed: int = 0,
-                 official_share: float = 0.25) -> None:
+                 official_share: float = 0.25, hint: dict | None = None) -> None:
         super().__init__(env)
+        self.shaping = None
+        if hint:
+            from rl.env import Shaping
+            self.shaping = Shaping(reward_mode="jnow", **hint)
+        self._geo = None
+        self._phi = 0.0
+        self._hint = 0.0
         if reward_mode not in ("jnow", "official"):
             raise ValueError(f"unknown reward_mode {reward_mode!r}")
         self.reward_mode = reward_mode
@@ -103,6 +121,12 @@ class PureRLEnv(gym.Wrapper):
                 except MapGenerationError:
                     continue
         self._j = j_now(self.env.unwrapped)
+        if self.shaping is not None:
+            from rl.env import from_world, potential
+            raw = self._raw()
+            self._geo = from_world(self.env.unwrapped._episode_state().world, raw) if self.shaping.geodesic else None
+            self._phi = potential(raw, self.shaping, self._geo)
+        self._hint = 0.0
         self._return = 0.0
         self._steps = 0
         self._speed_sum = 0.0
@@ -124,6 +148,15 @@ class PureRLEnv(gym.Wrapper):
             self._j = j_after
         else:
             reward = float(official_reward)
+        if self.shaping is not None:
+            from rl.env import hint_reward
+            raw_now = self._raw()
+            served_now = {int(t["id"]) for t in raw_now["mission"]["deliveries"] if t["status"] == "served"}
+            part, name, self._phi = hint_reward(self.shaping, self._phi, raw_now, done,
+                                                done and bool(info.get("feasible", False)),
+                                                served_now - self._served, info.get("policy_task_id"), self._geo)
+            reward += part + name
+            self._hint += part + name
         self._return += reward
 
         # ---- monitoring only -------------------------------------------------------------------------
@@ -155,6 +188,7 @@ class PureRLEnv(gym.Wrapper):
                 "difficulty": str(info.get("difficulty", "?")),
                 "map_seed": int(info.get("map_seed", -1)),
                 "return": float(self._return),
+                "hint": float(self._hint),
                 "served": len(served),
                 "mandatory": sum(1 for t in deliveries if t["status"] == "served" and t["mandatory"]),
                 "coverage": float(info.get("coverage_p", 0.0)),
@@ -172,7 +206,8 @@ class PureRLEnv(gym.Wrapper):
 
 
 def make_env(rank: int = 0, seed: int = 0, reward_mode: str = "jnow",
-             difficulty_mix: Sequence[float] = (1.0, 0.0, 0.0), official_share: float = 0.25) -> PureRLEnv:
+             difficulty_mix: Sequence[float] = (1.0, 0.0, 0.0), official_share: float = 0.25,
+             hint: dict | None = None) -> PureRLEnv:
     base = DroneRescueTrainingV2Env(split="train")
     return PureRLEnv(base, reward_mode=reward_mode, difficulty_mix=difficulty_mix,
-                     seed=seed * 100_003 + rank, official_share=official_share)
+                     seed=seed * 100_003 + rank, official_share=official_share, hint=hint)

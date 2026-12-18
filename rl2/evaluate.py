@@ -37,6 +37,10 @@ def seed_sets(names: str) -> list[tuple[int, str]]:
 
     pairs: list[tuple[int, str]] = []
     for name in (n.strip() for n in names.split(",") if n.strip()):
+        if name.startswith("fresh_"):
+            from rl.evaluate import eval_seeds        # fresh_select / fresh_check / fresh_confirm(2)
+            pairs += eval_seeds(name)
+            continue
         pairs += HELD_OUT[name] if name in HELD_OUT else ev.public_seeds(name)
     return pairs
 

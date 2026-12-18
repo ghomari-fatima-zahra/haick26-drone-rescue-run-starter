@@ -52,7 +52,7 @@ def _worker(remote, parent_remote, settings: list[dict]) -> None:
 
 class VecEnv:
     def __init__(self, workers: int, envs_per_worker: int, seed: int, reward_mode: str,
-                 difficulty_mix: Sequence[float], official_share: float) -> None:
+                 difficulty_mix: Sequence[float], official_share: float, hint: dict | None = None) -> None:
         self.k = envs_per_worker
         self.num_envs = workers * envs_per_worker
         ctx = mp.get_context("spawn")
@@ -60,7 +60,7 @@ class VecEnv:
         self.processes = []
         for w, (work_remote, remote) in enumerate(zip(self.work_remotes, self.remotes)):
             settings = [dict(rank=w * envs_per_worker + i, seed=seed, reward_mode=reward_mode,
-                             difficulty_mix=tuple(difficulty_mix), official_share=official_share)
+                             difficulty_mix=tuple(difficulty_mix), official_share=official_share, hint=hint)
                         for i in range(envs_per_worker)]
             p = ctx.Process(target=_worker, args=(work_remote, remote, settings), daemon=True)
             p.start()
