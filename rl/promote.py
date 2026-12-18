@@ -28,6 +28,8 @@ import time
 import zipfile
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ("agent.py", "policy_numpy.py", "best_weights/policy.npz")
 NOTES = "TRAINING.md"
@@ -60,6 +62,10 @@ def training_notes(source: Path, run_dir: Path) -> str:
     """A short, factual note for the organizers' compliance review, read from the run's logs."""
     config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
     best = checkpoint_info(source, run_dir)
+    with np.load(source / "best_weights" / "policy.npz") as weights:
+        sizes = [weights["W0"].shape[0]] + [weights[f"W{i}"].shape[1] for i in range(len(weights.files)) if f"W{i}" in weights]
+        sizes.append(weights["Wa"].shape[1])
+    inputs = sizes[0]
     lines = [
         "# How this policy was made",
         "",
@@ -68,12 +74,34 @@ def training_notes(source: Path, run_dir: Path) -> str:
         "TrainingV2ActionAdapter picks the pending task with the highest one) and speed, turn and climb.",
         "There is no hand-written navigation, task-selection or safety rule in this submission.",
         "",
-        "- Network: MLP 112 -> 256 -> 256 -> 10, Tanh (the PPO actor); inference here is its NumPy copy",
+        f"- Network: MLP {' -> '.join(str(s) for s in sizes)}, Tanh (the PPO actor); inference here is its NumPy copy",
         "  (`policy_numpy.py`, checked against the PyTorch actor when training starts: difference about 1e-8).",
-        "- Environment: the official `DroneRescueTrainingV2Env` on the public train split only.",
-        "- Reward: the official training reward (sums to -J) plus potential-based shaping used only during",
-        "  training: progress toward the nearest unserved site (mandatory sites first), a value per unserved",
-        "  site and a damage cost. Being a difference of potentials, it cannot be farmed.",
+    ]
+    if inputs > 112:
+        lines += [
+            "- Inputs: the official 112-value V2 observation (built by the official adapter) + the drone's own",
+            "  altitude, x and y from the same participant observation, scaled to [-1, 1] (`extra_features`).",
+        ]
+    if config.get("reward_mode") == "jnow":
+        lines += [
+            "- Environment: the official `DroneRescueTrainingV2Env`, on the 75 public training maps and on more",
+            "  maps built by the official generator from random seeds (100,000 and up). Validation and sample",
+            "  seeds were never trained on.",
+            "- Reward (training only): the official J, paid when it changes. After each step the official",
+            "  scorer gives J as if the flight ended now; the reward is its improvement, so a flight's rewards",
+            "  sum to exactly 2 - J. Plus potential-based hints (cannot be farmed: they sum to Phi(end) -",
+            "  Phi(start)): shorter remaining route through the unserved mandatory sites, then the nearest",
+            "  optional site, a value per optional site, a damage cost, and altitude up to the 25 m ceiling;",
+            "  and a small bonus when the served site was the one the network had selected.",
+        ]
+    else:
+        lines += [
+            "- Environment: the official `DroneRescueTrainingV2Env` on the public train split only.",
+            "- Reward: the official training reward (sums to -J) plus potential-based shaping used only during",
+            "  training: progress toward the nearest unserved site (mandatory sites first), a value per unserved",
+            "  site and a damage cost. Being a difference of potentials, it cannot be farmed.",
+        ]
+    lines += [
         f"- PPO settings: gamma {config.get('gamma')}, GAE lambda {config.get('gae_lambda')}, "
         f"learning rate {config.get('lr')}, {config.get('n_epochs')} epochs, batch {config.get('batch_size')}.",
         "- Checkpoint chosen by the lowest mean J on the 30 public validation maps (official evaluate_one + scorer).",
