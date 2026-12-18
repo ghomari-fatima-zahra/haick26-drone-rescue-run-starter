@@ -46,11 +46,18 @@ The official V2 environment (DroneRescueTrainingV2Env) with three training-only 
    every step alive pays (1 - gamma) |Phi|, so hovering without delivering would earn up to ~1.8.
    gamma = 1 also lets PPO see a late empty battery at full size (0.995 shrank it ~7x at 40 s).
    Phi does not depend on the selected site.
-   Geodesic mode (from v11, with full_route): route lengths go AROUND buildings of 24 m or more (the
-   ceiling is 25 m, so the drone cannot fly over them), from the official map of the episode
-   (rl/geodesic.py). Why: version 8 failed 16 of 115 maps (0.24 of its mean J 0.557), mostly hard maps
-   where the straight-line hint punished every step around a tall building; the drone pushed into the
-   wall and stopped (maps 9205, 6003, 22012). Only the reward reads the map; the network never sees it.
+   Geodesic mode (v11 with full_route; v13 with the v3-v6 mandatory tour + nearest optional site):
+   route lengths go AROUND buildings of 24 m or more (the ceiling is 25 m, so the drone cannot fly
+   over them), from the official map of the episode (rl/geodesic.py). Why: version 8 failed 16 of 115
+   maps (0.24 of its mean J 0.557), mostly hard maps where the straight-line hint punished every step
+   around a tall building; the drone pushed into the wall and stopped (maps 9205, 6003, 22012).
+   Only the reward reads the map; the network never sees it.
+   Why v13 returns to legacy mode with gamma 0.995 (12:25): with gamma = 1 a site served at 100 s is
+   worth as much as one served at 10 s, and J ignores time on failed flights, so a young policy has
+   no reason to hurry. v10 and v12 (gamma 1) needed 2-3x more steps than v3 (gamma 0.995) for the
+   same J and flew slower (4.7 vs 5.8 m/s). Invariant mode needs gamma = 1, so v13 uses the v4/v6
+   legacy settings, which improved steadily to 0.56; v7's over-valued optional sites (0.25 + 0.1)
+   caused the late decline.
 
 3. Many maps: besides the 75 official training maps, the official generator builds maps from random
    seeds (100,000 and up; val and sample seeds are 4000-9209), so the policy cannot memorize maps.
@@ -140,11 +147,9 @@ class Shaping:
     gamma: float = 1.0                  # invariant mode only: must equal PPO's gamma
     name_penalty: float = 0.0           # v10: cost when a site is served while the network selected another
                                         # (0 when it names its sites: unlike name_bonus, no extra value per site)
-    geodesic: bool = False              # v11: route distances go AROUND buildings >= 24 m (rl/geodesic.py)
+    geodesic: bool = False              # v11/v13: route distances go AROUND buildings >= 24 m (rl/geodesic.py)
 
     def __post_init__(self) -> None:
-        if self.geodesic and not self.full_route:
-            raise ValueError("geodesic distances need full_route")
         if not math.isfinite(self.optional_cap) or self.optional_cap < 0.0:
             raise ValueError("optional_cap must be finite and non-negative")
         if not 0.0 < self.gamma <= 1.0:
@@ -248,6 +253,15 @@ def potential(observation: Mapping[str, Any], shaping: Shaping, geo: GeoMap | No
         px, py = observation["drone"]["position"][:2]
         phi = -geo_route_length(geo, (float(px), float(py)), mandatory_ids, optional_ids,
                                 shaping.per_meter, shaping.optional_per_meter)
+    elif shaping.geodesic and geo is not None:
+        # v3-v6 hint (mandatory tour, then nearest optional site) with paths around tall buildings.
+        px, py = (float(v) for v in observation["drone"]["position"][:2])
+        phi = -geo_route_length(geo, (px, py), mandatory_ids, [], shaping.per_meter, 0.0)
+        if not mandatory_ids and optional_ids:
+            penalty = shaping.optional_per_meter * min(geo.at(task_id, px, py) for task_id in optional_ids)
+            if shaping.optional_cap > 0.0:
+                penalty = shaping.optional_cap * math.tanh(penalty / shaping.optional_cap)
+            phi -= penalty
     elif shaping.full_route:
         phi = -route_length(mandatory, optional, shaping.per_meter, shaping.optional_per_meter)
     else:

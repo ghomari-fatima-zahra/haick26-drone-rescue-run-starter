@@ -225,6 +225,9 @@ def part_a2() -> bool:
 V11 = {**V10, "geodesic": True}
 # v12 = v11 + survival-margin warning (paid back like the rest of the hint when the flight ends feasible).
 V12 = {**V11, "margin_weight": 0.5, "margin_buffer": 0.08}
+# v13 = the v4/v6 legacy hint (gamma 0.995, mandatory tour + nearest optional) with paths around tall buildings.
+V13 = dict(invariant=False, gamma=0.995, full_route=False, geodesic=True, per_meter=0.004, optional_per_meter=0.001,
+           optional_site_value=0.1, battery_weight=0.5, name_bonus=0.1, name_penalty=0.0)
 # A made-up 240 x 180 m map: sites 1, 2 mandatory, 3-6 optional (absolute positions).
 _SITES = {1: (120.0, 90.0), 2: (200.0, 60.0), 3: (40.0, 30.0), 4: (40.0, 160.0), 5: (160.0, 150.0), 6: (215.0, 20.0)}
 
@@ -274,11 +277,21 @@ def part_a3() -> bool:
             longer.append(path / max(line, 1.0))
     seconds = (time.time() - t0) / 8
     env.close()
+    T = Shaping(**V13)  # v13: mandatory tour + nearest optional site, around tall buildings
+    tour = lambda xy, geo=tall: potential(geo_situation(xy), T, geo)  # noqa: E731
+    tour_straight = lambda xy: potential(geo_situation(xy), T)  # noqa: E731
+    both_served = ("served", "served") + ("pending",) * 4
+    near_optional = potential(geo_situation((44.0, 150.0), both_served), T, tall)  # 11 m from site 4
+    far_optional = potential(geo_situation((120.0, 90.0), both_served), T, tall)
     checks = [
         ("Straight lines (old hint): pressed on the wall's middle looks warmer than its end (the trap)",
          straight(middle) > straight(end)),
         ("Around tall buildings (v11): the wall's end is warmer, so going around is rewarded",
          around(end) > around(middle)),
+        ("v13 tour hint: same trap with straight lines, fixed around tall buildings",
+         tour_straight(middle) > tour_straight(end) and tour(end) > tour(middle)),
+        ("v13 tour hint: after both mandatory sites, closer to an optional site is warmer",
+         near_optional > far_optional),
         ("A 20 m wall does not count (the drone can fly over it): same as straight lines within 10%",
          abs(around(middle, low) - straight(middle)) <= 0.1 * abs(straight(middle))),
         ("Serving a site does not make the route jump (only the optional-site value)", jumps_ok),
@@ -365,5 +378,7 @@ if __name__ == "__main__":
     ok &= part_b_and_c(V11, "v11: fixed hint + routes around tall buildings",
                        flights=((1000, "easy"), (None, "medium"), (3000, "hard"), (None, "hard")))
     ok &= part_b_and_c(V12, "v12: v11 + survival-margin warning", flights=((1001, "easy"), (3001, "hard")))
+    ok &= part_b_and_c(V13, "v13: v4/v6 legacy hint around tall buildings, gamma 0.995",
+                       flights=((1002, "easy"), (2002, "medium"), (3002, "hard")))
     print("\nREWARD + INPUT CHECK:", "PASSED" if ok else "FAILED")
     raise SystemExit(0 if ok else 1)

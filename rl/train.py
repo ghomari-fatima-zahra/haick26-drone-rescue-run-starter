@@ -105,7 +105,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--margin-buffer", type=float, default=0.08, help="survival margin below which the cost applies")
     p.add_argument("--full-route", action="store_true", help="route hint through all 6 sites (v5)")
     p.add_argument("--geodesic", action="store_true",
-                   help="v11: route hint measures paths AROUND buildings >= 24 m (needs --full-route)")
+                   help="route hint measures paths AROUND buildings >= 24 m (v11 full route; v13 mandatory tour + nearest optional)")
     p.add_argument("--battery-weight", type=float, default=0.5, help="hint value per unit of battery left")
     p.add_argument("--name-bonus", type=float, default=0.1, help="bonus when the served site was the selected one")
     p.add_argument("--name-penalty", type=float, default=0.0,
@@ -117,8 +117,6 @@ def parse_args() -> argparse.Namespace:
         p.error("--resume-best requires --resume RUN_FOLDER")
     if args.init_actor is not None and args.resume is not None:
         p.error("--init-actor starts a new run: do not combine it with --resume")
-    if args.geodesic and not args.full_route:
-        p.error("--geodesic needs --full-route")
     try:
         mix = tuple(float(v) for v in args.mix.split(","))
     except ValueError:
