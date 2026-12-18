@@ -100,6 +100,8 @@ OFFICIAL_TRAIN_SEEDS = {
     "hard": tuple(range(3000, 3025)),
 }
 RANDOM_SEED_RANGE = (100_000, 10_000_000)
+# Seeds used only for scoring (official val/sample 9xxx, holdout 2xxxx/3xxxx, fresh 4xxxx/5xxxx): never trained on.
+EVAL_SEED_RANGE = (9_000, 100_000)
 INPUTS = OBSERVATION_DIM + EXTRA_INPUTS
 _DRONE = DroneConfig()  # official battery constants (same values as configs/public_eval.yaml)
 
@@ -375,8 +377,20 @@ class ShapedRescueEnv(gym.Wrapper):
         self._steps = 0
         self._speed_sum = 0.0
         self._altitude_sum = 0.0
+        self._replay: list[tuple[int, str]] = []
+        self.replay_share = 0.0
 
     # Called by the trainer through VecEnv.env_method(...)
+    def set_replay(self, pairs: Sequence[tuple[int, str]], share: float) -> None:
+        """Failed-map replay: with probability `share` a reset draws one of these (map_seed, difficulty)
+        training maps instead of a new one. Only the map choice changes; the reward does not."""
+        clean = [(int(s), str(d)) for s, d in pairs]
+        for s, d in clean:
+            if EVAL_SEED_RANGE[0] <= s < EVAL_SEED_RANGE[1] or d not in DIFFICULTIES:
+                raise ValueError(f"replay map ({s}, {d}) is not a training map")
+        self._replay = clean
+        self.replay_share = float(share)
+
     def set_difficulty_mix(self, mix: Sequence[float]) -> None:
         self.difficulty_mix = _normalize_mix(mix)
 
@@ -395,10 +409,23 @@ class ShapedRescueEnv(gym.Wrapper):
             return int(pool[int(self._rng.integers(len(pool)))])
         return int(self._rng.integers(*RANDOM_SEED_RANGE))
 
+    def _reset_replay(self, seed: int | None):
+        map_seed, difficulty = self._replay[int(self._rng.integers(len(self._replay)))]
+        try:
+            return self.env.reset(seed=seed, options={"map_seed": map_seed, "difficulty": difficulty})
+        except MapGenerationError:
+            return None  # fall back to the normal draw
+
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
         options = dict(options or {})
+        replayed = None
+        if ("map_seed" not in options and "difficulty" not in options and self.replay_share > 0
+                and self._replay and self._rng.random() < self.replay_share):
+            replayed = self._reset_replay(seed)
         if "map_seed" in options:
             observation, info = self.env.reset(seed=seed, options=options)
+        elif replayed is not None:
+            observation, info = replayed
         else:
             difficulty = options.get("difficulty") or DIFFICULTIES[
                 int(self._rng.choice(len(DIFFICULTIES), p=self.difficulty_mix))

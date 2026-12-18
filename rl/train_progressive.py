@@ -100,6 +100,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--mix-end", default=None)
     p.add_argument("--ramp", type=float, default=0.6, help="fraction of the run for the progressive ramps")
     p.add_argument("--official-share", type=float, default=0.25)
+    p.add_argument("--replay-share", type=float, default=0.0,
+                   help="share of training resets that replay a recently FAILED training map (map choice only)")
+    p.add_argument("--replay-size", type=int, default=400, help="how many recent failed maps to keep")
     # evaluation
     p.add_argument("--eval-minutes", type=float, default=10.0)
     p.add_argument("--eval-sets", default="val,sample,holdout")
@@ -147,7 +150,7 @@ def main() -> int:
     import numpy as np
     import torch
 
-    from rl.env import make_env
+    from rl.env import EVAL_SEED_RANGE, make_env
     from rl.evaluate import eval_seeds, summarize_detailed
     from rl.progressive import ColumnConfig, ProgressiveActorCritic, build_agent_dir, check_export
     from rl.vec import LightSubprocVecEnv
@@ -306,6 +309,7 @@ def main() -> int:
     b_ha0 = np.zeros((C, E, args.hidden), dtype=np.float32)
     b_hc0 = np.zeros((C, E, args.hidden), dtype=np.float32)
     recent: deque = deque(maxlen=200)
+    failed: deque = deque(maxlen=max(args.replay_size, 1))   # (map_seed, difficulty) of failed training flights
     warm = args.resume is None and (args.init is None or args.fresh_critic)
     warm_updates = 0
     actor_updates = 0
@@ -344,6 +348,8 @@ def main() -> int:
                 kl_v8 += float((0.5 * (d / model.log_std.exp().numpy()) ** 2).sum(axis=1).mean())
                 for i in np.flatnonzero(done):
                     recent.append(infos[i])
+                    if not infos[i].get("feasible", True) and "map_seed" in infos[i]:
+                        failed.append((int(infos[i]["map_seed"]), str(infos[i]["difficulty"])))
             values, hc_last, saved = model.critic_rollout(
                 torch.from_numpy(np.ascontiguousarray(np.swapaxes(b_obs, 0, 1))), hc,
                 torch.from_numpy(np.ascontiguousarray(b_start.T)), L)
@@ -353,6 +359,11 @@ def main() -> int:
             last_value = model.value(torch.from_numpy(obs), hc * torch.from_numpy(1.0 - starts)[:, None]).numpy()
             steps += T * E
             rollout_seconds = time.time() - tr
+
+            if args.replay_share > 0 and failed:
+                pairs = sorted(set(failed))
+                assert not any(EVAL_SEED_RANGE[0] <= s < EVAL_SEED_RANGE[1] for s, _ in pairs), "eval seed leak"
+                venv.env_method("set_replay", pairs, args.replay_share)
 
             # ---------------- GAE ----------------
             adv = np.zeros((T, E), dtype=np.float32)
@@ -450,7 +461,8 @@ def main() -> int:
                       "epochs": epochs_done, **{k: float(np.mean(v)) for k, v in stats.items()},
                       "explained_var": ev, "adv_std": float(adv.std()), "mean_reward": float(b_rew.mean()),
                       "delta_abs": float(delta_abs.mean() / T), "delta_abs_max_dim": float(delta_abs.max() / T),
-                      "kl_to_v8": kl_v8 / T, "std": float(model.log_std.exp().mean())}
+                      "kl_to_v8": kl_v8 / T, "std": float(model.log_std.exp().mean()),
+                      "replay": len(set(failed)) if args.replay_share > 0 else 0}
             rows = list(recent)
             if rows:
                 record.update({
@@ -470,7 +482,8 @@ def main() -> int:
                     f"grad {record['grad_actor']:.2f}/{record['grad_critic']:.2f} | gamma {gamma:.4f} "
                     f"mix {record['mix']} | train J {record.get('train_J', 2):.3f} "
                     f"feas {record.get('train_feasible', 0):.0%} sites {record.get('served', 0):.2f} "
-                    f"full {record.get('full', 0):.0%} bat {record.get('battery_fail', 0):.0%}")
+                    f"full {record.get('full', 0):.0%} bat {record.get('battery_fail', 0):.0%}"
+                    + (f" | replay {record['replay']}" if args.replay_share > 0 else ""))
             if (out / "STOP").exists():
                 (out / "STOP").unlink()
                 stop_reason = "STOP file"

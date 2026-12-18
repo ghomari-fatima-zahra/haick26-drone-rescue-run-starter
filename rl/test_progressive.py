@@ -171,8 +171,40 @@ def test_reward(model) -> None:
     del rng
 
 
+def test_replay_draw() -> None:
+    """Failed-map replay only changes WHICH training map is drawn: share 1 draws only replay maps, share 0
+    leaves the draw exactly as before, and seeds of the evaluation ranges (9000-99999) are refused."""
+    from rl.env import make_env
+
+    def draws(env, n):
+        out = []
+        for _ in range(n):
+            env.reset()
+            out.append(tuple(env.unwrapped._map))
+        return out
+
+    kw = dict(reward_mode="jnow", scale=0.0, name_bonus=0.0, name_penalty=0.0, difficulty_mix=(1, 1, 1))
+    plain = draws(make_env("train", rank=0, seed=11, **kw), 4)
+    env0 = make_env("train", rank=0, seed=11, **kw)
+    env0.set_replay([(1003, "easy"), (123456, "hard")], 0.0)
+    assert draws(env0, 4) == plain, "share 0 must not change the map draw"
+    replay = [(1003, "easy"), (2010, "medium"), (3007, "hard")]
+    env1 = make_env("train", rank=0, seed=11, **kw)
+    env1.set_replay(replay, 1.0)
+    got = draws(env1, 6)
+    assert all(m in replay for m in got), got
+    for bad in ((20005, "easy"), (40001, "easy"), (52099, "hard"), (9205, "hard")):
+        try:
+            env1.set_replay([bad], 0.5)
+        except ValueError:
+            continue
+        raise AssertionError(f"evaluation seed {bad} was accepted for replay")
+    print(f"6. replay: share 0 draw unchanged {plain}; share 1 draws only replay maps {got}; eval seeds refused")
+
+
 def main() -> None:
     torch.set_num_threads(1)
+    test_replay_draw()
     full = ColumnConfig()
     model = make(full)
     test_weights(model)

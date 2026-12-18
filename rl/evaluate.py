@@ -49,7 +49,8 @@ def eval_seeds(names: str = "val") -> list[tuple[int, str]]:
 
     pairs: list[tuple[int, str]] = []
     for name in (n.strip() for n in names.split(",")):
-        pairs += HOLDOUT if name == "holdout" else HOLDOUT2 if name == "holdout2" else ev.public_seeds(name)
+        own = {"holdout": HOLDOUT, "holdout2": HOLDOUT2, "fresh_select": FRESH_SELECT, "fresh_confirm": FRESH_CONFIRM}
+        pairs += own[name] if name in own else ev.public_seeds(name)
     return pairs
 
 
@@ -86,6 +87,13 @@ def summarize(rows: list[dict]) -> dict:
 # A second held-out set, never used for training or for choosing checkpoints: final confirmation only.
 HOLDOUT2 = ([(30000 + i, "easy") for i in range(20)] + [(31000 + i, "medium") for i in range(20)]
             + [(32000 + i, "hard") for i in range(20)])
+
+# Fresh sets (2026-12-18): 300 maps each, never trained on (training draws 1000-3024 and >= 100,000).
+# fresh_select chooses checkpoints; fresh_confirm is used ONCE, for the final yes/no against v8.
+FRESH_SELECT = ([(40000 + i, "easy") for i in range(100)] + [(41000 + i, "medium") for i in range(100)]
+                + [(42000 + i, "hard") for i in range(100)])
+FRESH_CONFIRM = ([(50000 + i, "easy") for i in range(100)] + [(51000 + i, "medium") for i in range(100)]
+                 + [(52000 + i, "hard") for i in range(100)])
 
 
 # ---- detailed scoring (rl/train_progressive.py) -----------------------------------------------------------
