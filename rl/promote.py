@@ -32,6 +32,11 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ("agent.py", "policy_numpy.py", "best_weights/policy.npz")
+PROGRESSIVE_FILES = ("agent.py", "progressive_policy.py", "weights/policy.npz")   # rl/train_progressive.py
+
+
+def files_of(source: Path) -> tuple[str, ...]:
+    return PROGRESSIVE_FILES if (source / "progressive_policy.py").is_file() else FILES
 NOTES = "TRAINING.md"
 MAX_BYTES = 20 * 1024 * 1024
 MAX_FILES = 200
@@ -58,8 +63,48 @@ def checkpoint_info(source: Path, run_dir: Path) -> dict:
     return json.loads(best_file.read_text(encoding="utf-8")) if best_file.exists() else {}
 
 
+def progressive_notes(source: Path, run_dir: Path) -> str:
+    """Compliance note for a progressive network (rl/train_progressive.py), read from the run's logs."""
+    config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
+    best = checkpoint_info(source, run_dir)
+    with np.load(source / "weights" / "policy.npz") as weights:
+        net = json.loads(str(weights["__config__"]))
+    parts = [("a GRU memory" if net["rnn"] == "gru" else "a feed-forward layer"),
+             ("self-attention between the 6 task blocks" if net["attention"] else "a shared task encoder"),
+             ("a circular 1D convolution over the 32 LiDAR rays" if net["lidar"] == "conv" else "a LiDAR layer")]
+    lines = [
+        "# How this policy was made",
+        "",
+        "The policy is a progressive neural network (Rusu et al. 2016) trained only by reinforcement learning (PPO).",
+        "- Column 1: our earlier PPO policy (Stable-Baselines3 2.9.2, MLP 115 -> 256 -> 256 -> 10, Tanh), frozen.",
+        f"- Column 2: a new network trained by our own recurrent PPO: {', '.join(parts)}, lateral connections",
+        "  from column 1's two hidden layers; its output is added to column 1's output (it started at exactly 0).",
+        "At every decision the network alone outputs the 6 task preferences + HOLD (the official",
+        "TrainingV2ActionAdapter picks the pending task with the highest one) and speed, turn and climb.",
+        "The memory starts at zero in every episode. There is no hand-written navigation, task-selection,",
+        "battery or safety rule in this submission. Inference is pure NumPy (`progressive_policy.py`).",
+        "- Inputs: the official 112-value V2 observation + the drone's own altitude, x and y from the same",
+        "  participant observation, scaled to [-1, 1] (`extra_features`).",
+        "- Environment: the official `DroneRescueTrainingV2Env`, on the 75 public training maps and on maps",
+        "  built by the official generator from random seeds (100,000 and up). Evaluation seeds never trained on.",
+        "- Reward (column 2 training): the official J only, paid when it changes (rewards sum to exactly 2 - J).",
+        "  No hints, no bonuses, no demonstrations.",
+        f"- PPO: gamma {config.get('gamma')}, GAE lambda {config.get('lam')}, clip {config.get('clip')}, "
+        f"learning rate {config.get('lr_col')}, {config.get('epochs')} epochs, sequences of {config.get('seq_len')} steps.",
+        f"- Chosen by official mean J on {best.get('maps', '?')} maps (`{config.get('eval_sets')}`).",
+    ]
+    if best:
+        lines.append(f"- This checkpoint: {best.get('tag')} after {best.get('steps'):,} training steps of column 2; "
+                     f"mean J {best.get('mean_J'):.4f}, feasible {best.get('feasible'):.0%}.")
+    lines += ["", "Training code and full logs (config, progress, evaluations) are kept by the team and can be",
+              "shared with the organizers on request."]
+    return "\n".join(lines) + "\n"
+
+
 def training_notes(source: Path, run_dir: Path) -> str:
     """A short, factual note for the organizers' compliance review, read from the run's logs."""
+    if (source / "progressive_policy.py").is_file():
+        return progressive_notes(source, run_dir)
     config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
     best = checkpoint_info(source, run_dir)
     eval_sets = best.get("eval_sets") or config.get("eval_sets") or "val"
@@ -124,13 +169,14 @@ def training_notes(source: Path, run_dir: Path) -> str:
 
 def copy_into_submission(source: Path) -> Path:
     target = ROOT / "submission"
-    for name in FILES:
+    files = files_of(source)
+    for name in files:
         if not (source / name).is_file():
             raise SystemExit(f"Missing {name} in {source}")
     if target.exists():
         shutil.rmtree(target)
-    (target / "best_weights").mkdir(parents=True)
-    for name in FILES:
+    for name in files:
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / name, target / name)
     run_dir = find_run_dir(source)
     if run_dir is not None:
@@ -143,7 +189,7 @@ def build_zip(folder: Path, zip_path: Path) -> None:
     if zip_path.exists():
         zip_path.unlink()
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name in FILES + ((NOTES,) if (folder / NOTES).exists() else ()):
+        for name in files_of(folder) + ((NOTES,) if (folder / NOTES).exists() else ()):
             archive.write(folder / name, arcname=name)
 
 
@@ -235,6 +281,8 @@ def main() -> int:
     parser.add_argument("agent_dir", type=Path, help="e.g. runs/v1/best_agent")
     parser.add_argument("--name", required=True, help="version name, e.g. v1")
     args = parser.parse_args()
+    if (ROOT / "dist" / f"rescue_run_{args.name}.zip").exists():
+        raise SystemExit(f"dist/rescue_run_{args.name}.zip already exists: choose a new --name (never overwrite)")
 
     submission = copy_into_submission(args.agent_dir)
     print(f"1. Copied {args.agent_dir} into {submission}")

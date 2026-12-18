@@ -4,7 +4,8 @@
 
 Stages (all reinforcement learning, our own recurrent PPO):
   0. Identity: column 2 starts at exactly zero, so the policy IS Agent v8. Before any update the exported
-     agent is scored next to v8's own submission on the selection maps: every map's J must be identical.
+     agent is scored next to v8's own submission code with its protected weights (rr_runs/agent_v8_frozen)
+     on the selection maps: every map's J, ending and number of decisions must be identical.
   1. Critic warm-up: a fresh critic learns the pure reward while the whole actor is frozen
      (--critic-warmup updates, longer if its explained variance is still below --warmup-ev).
   2. Column 2 learns (v8 frozen). Its learning rate ramps up gently over --lr-warmup updates.
@@ -45,6 +46,7 @@ for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_name, "1")
 
 V8_ZIP = "C:/Users/DELL/rr_runs/v7/best_model.zip"   # Agent v8 = run v7 step 14,245,024 (verified)
+V8_NPZ = "C:/Users/DELL/rr_runs/agent_v8_frozen/policy.npz"   # protected copy of v8's submitted weights
 
 
 def parse_args() -> argparse.Namespace:
@@ -262,7 +264,12 @@ def main() -> int:
             f"end {s['t_end']:.0f} s | act {s['max_act_ms']:.1f} ms | errors {s['errors']} | "
             f"{record['eval_seconds']:.0f}s | {s['statuses']}" + ("  <- NEW BEST" if improved else ""))
         if compare_v8:
-            v8_rows = venv.evaluate(ROOT / "submission", seeds, detailed=True)
+            reference = out / "agent_v8_reference"         # v8's own submission code + its protected weights
+            (reference / "best_weights").mkdir(parents=True, exist_ok=True)
+            for name in ("agent.py", "policy_numpy.py"):
+                shutil.copy2(ROOT / "rl" / "agent_template" / name, reference / name)
+            shutil.copy2(V8_NPZ, reference / "best_weights" / "policy.npz")
+            v8_rows = venv.evaluate(reference, seeds, detailed=True)
             (out / "eval_rows" / "agent_v8_reference.json").write_text(json.dumps(v8_rows, indent=0),
                                                                        encoding="utf-8")
             v8 = summarize_detailed(v8_rows)
