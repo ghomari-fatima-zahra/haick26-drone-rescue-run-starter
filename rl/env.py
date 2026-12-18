@@ -20,6 +20,7 @@ The official V2 environment (DroneRescueTrainingV2Env) with three training-only 
    * altitude (higher is better, up to the 25 m ceiling: most buildings are lower than that);
    * v5 ("full route"): the first two items become one: the best route through the unserved mandatory
      sites, then on through every unserved optional site (optional meters weigh optional_per_meter);
+   * low-battery warning (from v8): below battery_reserve, reserve_weight per full reserve spent;
    * battery left (from v4): before feasibility the "J now" reward ignores energy, and an empty battery
      only hurts much later; v3 wasted battery climbing up and down and 20% of flights ran dry.
    The extra reward is Phi(after) - Phi(before): it adds up to Phi(end) - Phi(start), so a loop
@@ -98,6 +99,8 @@ class Shaping:
     altitude_weight: float = 0.3        # for flying high, linear up to altitude_cap
     altitude_cap: float = 25.0          # the official ceiling
     battery_weight: float = 0.0         # per unit of battery left (0.5 from v4: wasted battery costs at once)
+    reserve_weight: float = 0.0         # v8: extra cost for going below the battery reserve
+    battery_reserve: float = 0.15       # battery level below which the reserve cost applies
     full_route: bool = False            # v5: the route hint goes on through all optional sites (see route_length)
     name_bonus: float = 0.1             # when a site is served while the network has it selected
 
@@ -170,7 +173,10 @@ def potential(observation: Mapping[str, Any], shaping: Shaping) -> float:
     phi -= shaping.damage_weight * (
         float(damage["body"]) + (float(damage["front"]) + float(damage["side"]) + float(damage["rear"])) / 3.0
     )
-    phi += shaping.battery_weight * float(drone["battery"])
+    battery = float(drone["battery"])
+    phi += shaping.battery_weight * battery
+    if shaping.reserve_weight:
+        phi -= shaping.reserve_weight * max(0.0, shaping.battery_reserve - battery) / shaping.battery_reserve
     altitude = min(max(float(drone["position"][2]), 0.0), shaping.altitude_cap)
     phi += shaping.altitude_weight * altitude / shaping.altitude_cap
     return phi

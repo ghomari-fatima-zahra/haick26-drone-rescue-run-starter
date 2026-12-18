@@ -31,6 +31,7 @@ from rescue_run.env.training_v2_adapter import TrainingV2ActionAdapter  # noqa: 
 
 S = Shaping(battery_weight=0.5)
 F = Shaping(battery_weight=0.5, full_route=True, optional_per_meter=0.003)
+Rw = Shaping(battery_weight=0.25, reserve_weight=1.0)
 _P = ((50.0, 0.0), (120.0, 0.0), (60.0, 0.0), (130.0, 0.0), (140.0, 0.0), (150.0, 0.0))
 ROUTE_CASES = [  # (positions, status after the serve, index of the site just served); drone 4.9 m from it
     (((4.9, 0.0), (70.0, 0.0), (10.0, 0.0), (80.0, 0.0), (90.0, 0.0), (100.0, 0.0)), ("served",) + ("pending",) * 5, 0),
@@ -88,6 +89,9 @@ def part_a() -> bool:
          p(situation(status=("failed",) * 6, damage=1.0)) < p(situation())),
         ("More damage is worse", p(situation(damage=0.2)) < p(situation(damage=0.0))),
         ("Using battery is worse", p(situation(battery=0.7)) < p(situation(battery=0.8))),
+        ("Low-battery warning: below 15% battery costs much more per unit",
+         (potential(situation(battery=0.05), Rw) - potential(situation(battery=0.10), Rw))
+         < 3 * (potential(situation(battery=0.70), Rw) - potential(situation(battery=0.75), Rw))),
         ("Full route: serving a site (mandatory or optional) never makes the route hint jump",
          all(route_jump_ok(pos, st, k) for pos, st, k in ROUTE_CASES)),
         ("Full route: flying 10 m toward the first site earns 10 x per_meter", math.isclose(
