@@ -80,6 +80,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--lr-end", type=float, default=None,
                    help="learning rate at the end of --minutes, falling in a straight line (default: constant)")
     p.add_argument("--gamma", type=float, default=0.995)
+    p.add_argument("--gamma-end", type=float, default=None,
+                   help="progressive horizon: gamma rises in a straight line to this value over --ramp of the run")
+    p.add_argument("--mix-end", default=None,
+                   help="progressive difficulty: easy,medium,hard share moves from --mix to this over --ramp")
+    p.add_argument("--ramp", type=float, default=0.6, help="fraction of the run used by the progressive ramps")
     p.add_argument("--gae-lambda", type=float, default=0.95)
     p.add_argument("--ent-coef", type=float, default=0.0)
     p.add_argument("--log-std-init", type=float, default=-0.5)
@@ -319,6 +324,21 @@ def main() -> int:
             self.updates += 1  # the update SB3 runs right after this call
             if self.actor_frozen and self.updates > args.critic_warmup:
                 self.freeze_actor(False)
+            ramp = min(1.0, self.progress() / max(args.ramp, 1e-9))
+            if args.gamma_end is not None:  # used by the NEXT rollout's advantages (SB3 computes them before this call)
+                gamma = args.gamma + (args.gamma_end - args.gamma) * ramp
+                self.model.gamma = gamma
+                self.model.rollout_buffer.gamma = gamma
+                self.training_env.gamma = gamma  # VecNormalize reward statistics follow the discount
+            if args.mix_end is not None and args.no_curriculum:
+                end = [float(v) for v in args.mix_end.split(",")]
+                end = [v / sum(end) for v in end]
+                mix = tuple(round(a + (b - a) * ramp, 3) for a, b in zip(args.mix, end))
+                if mix != getattr(self, "pmix", None):
+                    self.training_env.env_method("set_difficulty_mix", mix)
+                    if getattr(self, "pmix", None) is None or self.updates % 25 == 0:
+                        log(f"Progressive: gamma {self.model.gamma:.5f}, easy/medium/hard {mix}")
+                    self.pmix = mix
             if args.lr_end is not None:  # read by SB3 just before this update
                 lr = args.lr + (args.lr_end - args.lr) * self.progress()
                 self.model.lr_schedule = lambda _, lr=lr: lr
