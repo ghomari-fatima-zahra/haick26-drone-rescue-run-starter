@@ -43,10 +43,14 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - Score any agent: `.venv/Scripts/python tools/eval_parallel.py --agent-file <folder>/agent.py --seed-set val`
 - Package: `.venv/Scripts/python rl/promote.py runs/<name>/best_agent --name vN`, then the printed official `evaluate_local.py` check on the extracted folder.
 
-## Status (2026-12-18 07:20)
-- Board (photo): score ~ 100 x (2 - J) / 2; top teams 91-92 (J ~0.16); our v1 got 1.3. Deadline: user says "still far" (unknown time).
-- Upload now: `dist/submission.zip` = **v7** (rr_runs/v7 step 13,283,680): 115-map J 0.587, official sample 0.466 (92% feasible, no errors), holdout2 0.573 (85%). v6 for comparison: holdout2 0.687 (77%).
-- Best network to continue from: v7 run step 14,245,024 (115-map J 0.549, 87% feasible). In the new-PC handoff ZIP it is `../training_runs/resume_v7_best/`.
+## Status (2026-12-18 08:00)
+- Board: score = 100 - 50 x J (user confirmed: J 0.55 -> 72). Top teams 91-92 (J ~0.16).
+- Upload now: `dist/submission.zip` = **version 8** = rr_runs/v7 step 14,245,024 (commit 5534274): 115-map J 0.549, holdout2 0.547 (87%), official sample 0.552 (88%; 6002/6003 battery, 6004 mandatory missed). All 175 maps: 0.548 (~72.6 board).
+- Previous upload v7 = step 13,283,680: 115-map 0.587, holdout2 0.573, official sample 0.466; all 175 maps 0.582 (~70.9). Better on the 25 sample maps only.
+- Training-time scores equal the official evaluate_local J exactly (checked on all 25 sample maps).
+- Run v8 (from v7 best, --reserve-weight 0.5): best 115-map 0.566 but holdout2 0.647 (hard maps 50% feasible): rejected. Run v9 (from v8 best, + --margin-weight 0.5): one score 0.610, then stopped at ~07:45 (not by Claude).
+- Energy is the largest J part on feasible maps (v7, sample): energy 0.132, coverage 0.099, time 0.064, distance 0.053, urgency 0.020. Hovering alone costs 0.0031/s (37% of the battery in 120 s); climbing 5 -> 24 m costs ~0.19; a flight only ends early when all 6 sites are served.
+- Someone else edited rl/env.py, rl/train.py, rl/promote.py, rl/check_env.py and added rl/flight_maps.py at 07:40-07:42 (optional_cap, --resume-best, best_vecnormalize.pkl). Not committed by Claude.
 - Run folders are OUTSIDE OneDrive (`C:/Users/DELL/rr_runs/` on the laptop): cloud sync slowed training 3x.
 - What worked: J-now reward; altitude hint (flies at ~24 m); battery hint (stopped battery waste); lr 1e-4, n_steps 512, batch 2048 (steady); v7 optional-site reward (optional_per_meter 0.004, optional_site_value 0.25, battery 0.25): 4.0-4.2/6 sites served, 6.5 m/s.
 - What failed: full-route hint (v5 run): chased optional sites, mandatory fell; acting with sampled noise: no real gain.
