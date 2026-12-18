@@ -82,6 +82,10 @@ def main() -> int:
     p.add_argument("--seed-base", type=int, default=31, help="use a different value on another PC")
     p.add_argument("--no-final", action="store_true",
                    help="do not run the final check (keeps fresh_confirm2 unused; second PC)")
+    p.add_argument("--until-plateau", type=int, default=2,
+                   help="after the listed stages, keep adding stages from the best agent until this many stages in a "
+                        "row are not kept (the model has stopped improving); 0 = only the listed stages")
+    p.add_argument("--max-hours", type=float, default=24.0, help="no new stage after this many hours (this launch)")
     args = p.parse_args()
     global PROCS
     PROCS = args.workers
@@ -114,7 +118,39 @@ def main() -> int:
     log(f"Chain start (launch {state['launches']}): best so far {state['best']['J']:.4f} "
         f"({state['best']['run']} {state['best']['tag']})")
 
-    for i, st in enumerate(stages):
+    t_launch = time.time()
+
+    def not_kept_streak() -> int:
+        n = 0
+        for h in reversed(state["history"]):
+            if h.get("kept"):
+                break
+            n += 1
+        return n
+
+    def stage_at(i: int) -> dict | None:
+        """The listed stages, then "until well trained": more stages from the best agent while it still improves."""
+        if i < len(stages):
+            return stages[i]
+        if args.until_plateau <= 0 or args.only_final:
+            return None
+        if not_kept_streak() >= args.until_plateau:
+            log(f"Plateau: the last {not_kept_streak()} stages did not beat the best: training is finished")
+            return None
+        if (time.time() - t_launch) / 3600 >= args.max_hours:
+            log(f"--max-hours {args.max_hours:g} reached: no new stage")
+            return None
+        k = i - len(stages) + 1
+        if k % 2:
+            return dict(name=f"auto{k:02d}_cont", minutes=120, start="best", lr_col=1e-4, kl=0.05, replay=0.5)
+        return dict(name=f"auto{k:02d}_polish", minutes=90, start="best", lr_col=4e-5, kl=0.1, replay=0.3)
+
+    i = -1
+    while True:
+        i += 1
+        st = stage_at(i)
+        if st is None:
+            break
         if args.only_final or st["name"] in state["done"]:
             continue
         if (out / "STOP").exists():
@@ -143,6 +179,7 @@ def main() -> int:
         if result is None:
             kept = False
             log(f"Stage {st['name']} ended with code {code} and no result: skipped")
+            state["history"].append(dict(stage=st["name"], kept=False, error=f"exit {code}, no result"))
         else:
             check = second_opinion(result["agent"], best["agent"], st["name"], out)
             select_ok = code == 0 and result["J"] < best["J"]
