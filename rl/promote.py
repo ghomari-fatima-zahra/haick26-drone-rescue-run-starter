@@ -3,16 +3,24 @@
     .venv/Scripts/python rl/promote.py runs/v1/best_agent --name v1
 
 1. Replaces the contents of submission/ with agent.py, policy_numpy.py and best_weights/policy.npz.
-2. Builds dist/rescue_run_<name>.zip from those 3 files only (agent.py at the ZIP root).
-3. Checks the ZIP against the rules: agent.py at the root, <= 20 MB, <= 200 files, nothing from rl/ or tools/.
+2. Builds dist/rescue_run_<name>.zip from those files only (agent.py at the ZIP root), and copies it to
+   dist/submission.zip: the file to upload to the team's Kaggle dataset (official submission guide).
+3. Checks the ZIP against the rules: agent.py at the root, <= 20 MB uncompressed, <= 200 files,
+   nothing from rl/, tools/, .venv/, .git/ or __pycache__.
 4. Extracts it to dist/rescue_run_<name>/ and flies 1 sample map with the OFFICIAL simulator
-   (no fast LiDAR), measuring the slowest act() call.
+   (no fast LiDAR): slowest act() call, nothing printed to stdout by the agent, peak memory.
 Then run the full official check on the extracted folder (printed at the end).
+
+The agent folder may be <run>/best_agent or a fixed checkpoint <run>/agents/step_N (safer while training
+runs, because best_agent is replaced at each new best).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import csv
+import io
 import json
 import shutil
 import sys
@@ -27,10 +35,31 @@ MAX_BYTES = 20 * 1024 * 1024
 MAX_FILES = 200
 
 
-def training_notes(run_dir: Path) -> str:
+def find_run_dir(source: Path) -> Path | None:
+    """The training run folder (the one holding config.json) of <run>/best_agent or <run>/agents/step_N."""
+    for folder in (source.parent, source.parent.parent):
+        if (folder / "config.json").exists():
+            return folder
+    return None
+
+
+def checkpoint_info(source: Path, run_dir: Path) -> dict:
+    """Validation scores of this exact checkpoint: its eval.csv row for agents/step_N, else best.json."""
+    if source.name.startswith("step_") and (run_dir / "eval.csv").exists():
+        steps = int(source.name.split("_")[1])
+        with open(run_dir / "eval.csv", newline="", encoding="utf-8") as handle:
+            for row in csv.DictReader(handle):
+                if int(row["steps"]) == steps:
+                    return {"tag": source.name, "steps": steps, "mean_J": float(row["mean_J"]),
+                            "feasible": float(row["feasible"])}
+    best_file = run_dir / "best.json"
+    return json.loads(best_file.read_text(encoding="utf-8")) if best_file.exists() else {}
+
+
+def training_notes(source: Path, run_dir: Path) -> str:
     """A short, factual note for the organizers' compliance review, read from the run's logs."""
     config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
-    best = json.loads((run_dir / "best.json").read_text(encoding="utf-8")) if (run_dir / "best.json").exists() else {}
+    best = checkpoint_info(source, run_dir)
     lines = [
         "# How this policy was made",
         "",
@@ -67,8 +96,9 @@ def copy_into_submission(source: Path) -> Path:
     (target / "best_weights").mkdir(parents=True)
     for name in FILES:
         shutil.copy2(source / name, target / name)
-    if (source.parent / "config.json").exists():
-        (target / NOTES).write_text(training_notes(source.parent), encoding="utf-8")
+    run_dir = find_run_dir(source)
+    if run_dir is not None:
+        (target / NOTES).write_text(training_notes(source, run_dir), encoding="utf-8")
     return target
 
 
@@ -85,39 +115,83 @@ def check_zip(zip_path: Path) -> list[str]:
     problems = []
     with zipfile.ZipFile(zip_path) as archive:
         names = archive.namelist()
+        uncompressed = sum(info.file_size for info in archive.infolist())
     if "agent.py" not in names:
         problems.append("agent.py is not at the ZIP root")
     if len(names) > MAX_FILES:
         problems.append(f"{len(names)} files (limit {MAX_FILES})")
-    if zip_path.stat().st_size > MAX_BYTES:
-        problems.append(f"{zip_path.stat().st_size} bytes (limit {MAX_BYTES})")
+    if uncompressed > MAX_BYTES:
+        problems.append(f"{uncompressed} bytes uncompressed (limit {MAX_BYTES})")
     for name in names:
-        if name.startswith(("rl/", "tools/", "rescue_run/")) or "fast_sim" in name or "__pycache__" in name:
+        if (name.startswith(("rl/", "tools/", "rescue_run/", ".venv/", ".git/"))
+                or "fast_sim" in name or "__pycache__" in name):
             problems.append(f"must not ship {name}")
     return problems
 
 
+def peak_memory_mb() -> float:
+    """Peak memory of this whole process (simulator + agent), in MB."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+
+        counters = Counters()
+        counters.cb = ctypes.sizeof(Counters)
+        get_process = ctypes.windll.kernel32.GetCurrentProcess
+        get_process.restype = wintypes.HANDLE
+        get_info = ctypes.windll.psapi.GetProcessMemoryInfo
+        get_info.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+        get_info.restype = wintypes.BOOL
+        if not get_info(get_process(), ctypes.byref(counters), counters.cb):
+            return float("nan")
+        return counters.PeakWorkingSetSize / 2**20
+    import resource
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+
+
 def fly_one_map(folder: Path, seed: int = 4000, difficulty: str = "easy") -> None:
-    """Official simulator, official evaluate_one (only act() is wrapped to time it)."""
+    """Official simulator, official evaluate_one. The agent's own calls are wrapped only to time them
+    and to catch anything they print to stdout (reserved for the evaluator's JSON Lines protocol)."""
     sys.path.insert(0, str(ROOT))
     import evaluate_local as ev
 
-    agent_class = ev.load_agent(folder / "agent.py")
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        agent_class = ev.load_agent(folder / "agent.py")
     slowest = [0.0]
-    original_act = agent_class.act
+    original_init, original_reset, original_act = agent_class.__init__, agent_class.reset, agent_class.act
+
+    def quiet_init(self, config):
+        with contextlib.redirect_stdout(printed):
+            original_init(self, config)
+
+    def quiet_reset(self):
+        with contextlib.redirect_stdout(printed):
+            return original_reset(self)
 
     def timed_act(self, observation):
         t0 = time.perf_counter()
-        action = original_act(self, observation)
+        with contextlib.redirect_stdout(printed):
+            action = original_act(self, observation)
         slowest[0] = max(slowest[0], time.perf_counter() - t0)
         return action
 
-    agent_class.act = timed_act
+    agent_class.__init__, agent_class.reset, agent_class.act = quiet_init, quiet_reset, timed_act
     raw, mission = ev.read_config()
     t0 = time.time()
     ok, score, status = ev.evaluate_one(agent_class, raw, mission, seed, difficulty)
     print(f"  Official flight on sample map {seed} ({difficulty}): status {status}, feasible {ok}, "
           f"J {score:.4f}, {time.time() - t0:.0f}s wall, slowest act() {1000 * slowest[0]:.1f} ms (limit 2000 ms)")
+    stdout_text = printed.getvalue()
+    print(f"  Agent output on stdout: {'NONE (good)' if not stdout_text else repr(stdout_text[:200]) + '  <- MUST FIX'}")
+    print(f"  Peak memory of the whole process (simulator + agent): {peak_memory_mb():.0f} MB (limit 1024 MB)")
 
 
 def main() -> int:
@@ -137,6 +211,9 @@ def main() -> int:
         return 1
     with zipfile.ZipFile(zip_path) as archive:
         print(f"3. ZIP check passed: {archive.namelist()}")
+    upload = ROOT / "dist" / "submission.zip"
+    shutil.copy2(zip_path, upload)
+    print(f"   Copied to {upload}: the file to upload as a new version of the team's Kaggle dataset")
     extracted = ROOT / "dist" / f"rescue_run_{args.name}"
     if extracted.exists():
         shutil.rmtree(extracted)

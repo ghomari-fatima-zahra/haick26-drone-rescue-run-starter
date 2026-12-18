@@ -95,6 +95,19 @@ Built by `encode_training_v2_observation`, `rescue_run/env/gym_training_v2.py:15
 | Upload the ZIP as a new version of a Kaggle dataset (from the training kit notes). | `README_TRAINING.md:9` |
 | Local check: `python evaluate_local.py --agent-file submission/agent.py --seed-set val` (30 maps: 10 easy, 10 medium, 10 hard). | `README.md:66-73`, `configs/splits.yaml` |
 
+### 7b. Official submission guide (Kaggle page, pasted by the user on 2026-12-18)
+
+| Fact | What we do |
+| --- | --- |
+| The **team leader** creates a Kaggle **Dataset** (not a competition upload), visibility **Private**, slug exactly `teamlead-account/teamname`. Kaggle makes the slug from the title, so the title must be the team name. | The user (or the team leader) does this once. |
+| Add every teammate as a collaborator, and the **organizer/evaluator account(s)** with **Can view**. Without viewer access the evaluation server cannot download the ZIP, so there is no score. | The account names are not in the guide: get them from the organizers. |
+| Upload one ZIP named `submission.zip`. `agent.py` (exact lowercase name, top-level class `Agent`) at the ZIP root or inside **at most one** top-level folder. Rejected: loose `.py`/`.ipynb`, `Agent.py`, `a/b/agent.py`, symlinks, > 20 MB **uncompressed**, > 200 files, `.venv/`, `__pycache__/`, `.git/`. | `rl/promote.py` builds `dist/submission.zip` and checks all of this. |
+| **To update:** open the same dataset, **New Version**, upload the new `submission.zip`, keep the same slug. The evaluation daemon pulls the latest version **every 5 minutes** and updates the live leaderboard. There is no separate "Submit" button. | Each improvement = one new dataset version. |
+| The learned policy must choose both the pending `task_id` (or `None` for HOLD) and `[speed, turn, climb]`. The wrapper may load the model and convert between the training and submission APIs; it must not add a hand-coded target selector or flight controller. `TrainingV2ActionAdapter` is allowed: it only converts. | Our `agent.py` is the network + the official adapter, nothing else. |
+| **Never print to stdout**: it is reserved for the evaluator's JSON Lines protocol. Diagnostics go to stderr. | `promote.py` checks that the agent prints nothing (redirects stdout around `__init__`, `reset`, `act`). |
+| CPU only: 1 core, 1024 MB RAM, offline, Python 3.11, no installs at runtime. Image: NumPy 2.2.6, torch 2.14.1 CPU, Gymnasium 1.4.0, SB3 2.9.2, PyYAML 6.0.2, the trusted `rescue_run` API. | Our agent uses NumPy + `rescue_run` only. Measured: slowest `act()` 3.4 ms, whole process (simulator + agent) 62 MB peak. |
+| Official starter repo: `SchoolofAI-Algiers/haick26-drone-rescue-run-starter`. Local check: `python evaluate_local.py --seed-set sample` (or `val`). Organizer ingestion and Docker evaluation are authoritative. | Its `main` is still `73418a0` on 2026-12-18 03:10: nothing new since section 12. |
+
 ## 8. Seeds
 
 | Set | Seeds | Use |
@@ -121,6 +134,7 @@ Built by `encode_training_v2_observation`, `rescue_run/env/gym_training_v2.py:15
 4. Is `submission/` (NumPy MLP inference + placeholder `policy.npz`, still in the repo) an official template that everyone may use?
 5. Does "hybrid" forbid observation preprocessing, action clipping or smoothing inside `agent.py`?
 6. **The `train/` PPO kit was deleted from the official repo (section 12). May teams still use it, or must training code be their own?**
+7. **Which organizer/evaluator Kaggle account(s) must be added to the dataset with "Can view"?** (Not named in the submission guide.)
 
 ## 11. Baselines measured locally
 

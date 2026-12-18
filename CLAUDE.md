@@ -12,6 +12,7 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - J (feasible) = 0.40(1 - coverage) + 0.25 T_mand/120 + 0.15 battery used + 0.10 distance/1440 + 0.10 urgency. J (infeasible) is between 1.25 and 2.0. A crashed agent scores 2.0.
 - Evaluation image: Python 3.11, numpy 2.2.6, torch 2.14.1 (CPU), gymnasium 1.4.0, SB3 2.9.2. 1 core, 1 GB, 2 s per action, 50 s per episode, ZIP ≤ 20 MB / 200 files. `agent.py` goes at the ZIP root.
 - The final ranking uses 24 private seeds, run on the selected public-best ZIP.
+- **How to submit (official guide, RULES.md 7b):** upload `submission.zip` as a new version of the team's **private Kaggle dataset** `teamlead-account/teamname`, shared with the organizer account(s) as "Can view". The daemon pulls the latest version every 5 min. No stdout output from the agent (JSON Lines protocol). `agent.py` at the ZIP root or one folder deep.
 - The organizers **deleted the `train/` PPO kit** from the official repo (commit `73418a0`, 2026-12-17 23:40). Nothing else changed. Our local `train/` is a fallback only until they confirm it may be used. (RULES.md section 12)
 
 ## Working agreements
@@ -28,12 +29,12 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - Explain every change in simple English in 3 lines: the user is a beginner, and English is not their first language.
 
 ## Our RL code (`rl/`)
-- `rl/env.py`: official V2 env + potential-based reward shaping (distance to the network's *selected* site, value of unserved sites, damage) + difficulty mix. Official reward still sums to -J; shaping sums to Phi(end) - Phi(start), so it cannot be farmed. Training only.
+- `rl/env.py`: official V2 env + potential-based reward shaping (distance to the nearest unserved site, mandatory first and optional +30 m, independent of the selection; value of unserved sites; damage; optional name bonus) + difficulty mix. Official reward still sums to -J; shaping sums to Phi(end) - Phi(start), so it cannot be farmed. Training only.
 - `rl/check_env.py`: Step 3 check (hand-made situations + random flights). No scripted pilot anywhere.
 - `rl/train.py`: SB3 PPO (MlpPolicy 256x256 Tanh, gamma 0.995, VecNormalize reward only). Curriculum easy -> all. Scores on the 30 val maps every `--eval-minutes` with the official evaluate_one; keeps `<out>/best_agent/`. Logs: config.json, progress.csv, eval.csv, train.log (compliance proof).
 - `rl/worker.py` + `rl/vec.py`: light worker processes (no torch, 1 BLAS thread) that both train and score. Free RAM is only ~2 GB on this laptop.
 - `rl/agent_template/`: the submission code (`agent.py` + `policy_numpy.py`, pure NumPy forward of the actor, then the official adapter). `rl/export.py` checks NumPy == SB3 (about 1e-8).
-- `rl/promote.py`: best agent -> `submission/` -> `dist/rescue_run_<name>.zip` -> ZIP checks -> 1 official-simulator flight.
+- `rl/promote.py`: agent folder (`<run>/best_agent` or a fixed `<run>/agents/step_N`) -> `submission/` -> `dist/rescue_run_<name>.zip` + copy `dist/submission.zip` (the file to upload) -> ZIP checks -> 1 official-simulator flight with stdout and memory checks.
 
 ## Commands (Windows, Git Bash)
 - Environment: `.venv/Scripts/python` (Python 3.11, numpy 2.2.6, gymnasium 1.4.0, PyYAML 6.0.2, torch 2.14.1+cpu, SB3 2.9.2).
@@ -43,6 +44,9 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - Package: `.venv/Scripts/python rl/promote.py runs/<name>/best_agent --name vN`, then the printed official `evaluate_local.py` check on the extracted folder.
 
 ## Status
-- Best version: none yet | val J: 2.0 (included placeholder) | known problems: PPO from scratch has not learned to reach sites in 164 k steps.
-- Next step: Phase 3. Write our own SB3 PPO trainer in `rl/` with distance-progress reward shaping and easy maps first, then a long run on 16 cores.
+- Ready to upload: `dist/submission.zip` = runs/v2 step 2,203,856, val J 1.855, 0% feasible (a "safety" entry; placeholder is 2.0). Not confirmed uploaded yet.
+- Known problem (v1, 860 k steps): the policy is too careful: 1-3 m/s, about 0.5 m altitude, 1 site served, all TIME_LIMIT. Cause: immediate crash penalties vs the end-of-flight infeasibility penalty hidden by gamma 0.995.
+- v2 running since 02:46 (resumed from v1): gamma 0.998, per-meter 0.003, name bonus 0.1, all difficulties, 16 workers x 2 envs = about 2,000 steps/s.
+- Speed lessons: one BLAS thread per process (OMP/OPENBLAS_NUM_THREADS=1) gave 4x; 2 envs per worker gave 2.6x (Windows pipes are slow); the collision pre-filter is exact (identical flights).
+- Next step: promote the best checkpoint to the v1 ZIP as soon as val J is clearly below 2 with some feasible maps; keep training.
 - Open questions for organizers: deadline and time zone, submissions per day, whether the 50 s limit includes simulator time, whether imitation of a scripted expert counts as "learned", whether the deleted `train/` kit may still be used.
