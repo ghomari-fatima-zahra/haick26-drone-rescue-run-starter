@@ -25,13 +25,15 @@ if str(ROOT) not in sys.path:
 
 import numpy as np  # noqa: E402
 
-from rl.env import INPUTS, Shaping, make_env, potential, tour_length  # noqa: E402
+from rl.env import INPUTS, Shaping, make_env, potential, survival_margin, tour_length  # noqa: E402
 from policy_numpy import extra_features  # noqa: E402  (rl.env put rl/agent_template on the path)
 from rescue_run.env.training_v2_adapter import TrainingV2ActionAdapter  # noqa: E402
 
 S = Shaping(battery_weight=0.5)
 F = Shaping(battery_weight=0.5, full_route=True, optional_per_meter=0.003)
 Rw = Shaping(battery_weight=0.25, reserve_weight=1.0)
+Mw = Shaping(battery_weight=0.25, margin_weight=1.0)
+S2 = Shaping(battery_weight=0.25)
 _P = ((50.0, 0.0), (120.0, 0.0), (60.0, 0.0), (130.0, 0.0), (140.0, 0.0), (150.0, 0.0))
 ROUTE_CASES = [  # (positions, status after the serve, index of the site just served); drone 4.9 m from it
     (((4.9, 0.0), (70.0, 0.0), (10.0, 0.0), (80.0, 0.0), (90.0, 0.0), (100.0, 0.0)), ("served",) + ("pending",) * 5, 0),
@@ -50,7 +52,7 @@ MANDATORY = (1, 2)
 
 
 def situation(positions=((50.0, 0.0), (120.0, 0.0), (60.0, 0.0), (130.0, 0.0), (140.0, 0.0), (150.0, 0.0)),
-              status=("pending",) * 6, damage=0.0, target=None, altitude=5.0, battery=0.8):
+              status=("pending",) * 6, damage=0.0, target=None, altitude=5.0, battery=0.8, remaining=60.0):
     """A fake raw observation: 6 sites (ids 1-6; sites 1 and 2 are mandatory)."""
     deliveries = [
         {"id": task_id, "status": status[slot], "mandatory": task_id in MANDATORY,
@@ -58,7 +60,7 @@ def situation(positions=((50.0, 0.0), (120.0, 0.0), (60.0, 0.0), (130.0, 0.0), (
         for slot, task_id in enumerate(range(1, 7))
     ]
     return {
-        "mission": {"current_target": target, "deliveries": deliveries},
+        "mission": {"current_target": target, "deliveries": deliveries, "remaining_time": remaining},
         "drone": {"position": (20.0, 90.0, altitude), "battery": battery,
                   "damage": {"front": damage, "side": damage, "rear": damage, "body": damage}},
     }
@@ -92,6 +94,19 @@ def part_a() -> bool:
         ("Low-battery warning: below 15% battery costs much more per unit",
          (potential(situation(battery=0.05), Rw) - potential(situation(battery=0.10), Rw))
          < 3 * (potential(situation(battery=0.70), Rw) - potential(situation(battery=0.75), Rw))),
+        ("Survival margin: 0.30 battery with 60 s left and no damage = 0.30 - 0.0031 x 60 = 0.114",
+         math.isclose(survival_margin(situation(battery=0.30, remaining=60.0)), 0.30 - 0.0031 * 60.0)),
+        ("Survival margin: no cost with plenty of battery", math.isclose(
+            potential(situation(battery=0.8, remaining=60.0), Mw) - potential(situation(battery=0.8, remaining=60.0), S2),
+            0.0, abs_tol=1e-12)),
+        ("Survival margin: 0.20 battery with 90 s left (cannot hover to the end) costs more than with 30 s left",
+         potential(situation(battery=0.20, remaining=90.0), Mw) < potential(situation(battery=0.20, remaining=30.0), Mw)),
+        ("Survival margin: damage raises the hover need, so the same battery is worse",
+         survival_margin(situation(battery=0.3, remaining=60.0, damage=0.4))
+         < survival_margin(situation(battery=0.3, remaining=60.0))),
+        ("Survival margin: hovering 1 s (battery -0.0031, time -1 s) keeps the hint unchanged", math.isclose(
+            potential(situation(battery=0.15, remaining=59.0), Mw) - potential(situation(battery=0.1531, remaining=60.0), Mw),
+            0.25 * -0.0031, abs_tol=1e-9)),
         ("Full route: serving a site (mandatory or optional) never makes the route hint jump",
          all(route_jump_ok(pos, st, k) for pos, st, k in ROUTE_CASES)),
         ("Full route: flying 10 m toward the first site earns 10 x per_meter", math.isclose(

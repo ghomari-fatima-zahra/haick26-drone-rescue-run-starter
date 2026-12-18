@@ -21,6 +21,10 @@ The official V2 environment (DroneRescueTrainingV2Env) with three training-only 
    * v5 ("full route"): the first two items become one: the best route through the unserved mandatory
      sites, then on through every unserved optional site (optional meters weigh optional_per_meter);
    * low-battery warning (from v8): below battery_reserve, reserve_weight per full reserve spent;
+   * survival margin (from v9): margin = battery - (battery needed to hover until the time limit).
+     Hovering still drains 0.0031/s (x 1 + 1.5 body damage), so a drone with less than that left will
+     run dry even if it stops. Below margin_buffer, margin_weight per full buffer lost. Hovering keeps
+     the margin constant (no cost); flying fast with too little battery costs at once;
    * battery left (from v4): before feasibility the "J now" reward ignores energy, and an empty battery
      only hurts much later; v3 wasted battery climbing up and down and 20% of flights ran dry.
    The extra reward is Phi(after) - Phi(before): it adds up to Phi(end) - Phi(start), so a loop
@@ -50,6 +54,7 @@ import numpy as np
 from gymnasium import spaces
 
 import tools.fast_sim  # noqa: F401  (bit-identical LiDAR, about 9x faster; training only)
+from rescue_run.common.config import DroneConfig
 from rescue_run.env.gym_training_v2 import OBSERVATION_DIM, DroneRescueTrainingV2Env
 from rescue_run.eval.scoring import score as official_score
 from rescue_run.world.generator import MapGenerationError
@@ -67,6 +72,7 @@ OFFICIAL_TRAIN_SEEDS = {
 }
 RANDOM_SEED_RANGE = (100_000, 10_000_000)
 INPUTS = OBSERVATION_DIM + EXTRA_INPUTS
+_DRONE = DroneConfig()  # official battery constants (same values as configs/public_eval.yaml)
 
 # Only these step-info keys travel back to the trainer (smaller messages between processes).
 _INFO_KEYS = (
@@ -101,6 +107,8 @@ class Shaping:
     battery_weight: float = 0.0         # per unit of battery left (0.5 from v4: wasted battery costs at once)
     reserve_weight: float = 0.0         # v8: extra cost for going below the battery reserve
     battery_reserve: float = 0.15       # battery level below which the reserve cost applies
+    margin_weight: float = 0.0          # v9: cost for a small survival margin (battery left - hover need)
+    margin_buffer: float = 0.08         # survival margin below which the margin cost applies
     full_route: bool = False            # v5: the route hint goes on through all optional sites (see route_length)
     name_bonus: float = 0.1             # when a site is served while the network has it selected
 
@@ -177,9 +185,18 @@ def potential(observation: Mapping[str, Any], shaping: Shaping) -> float:
     phi += shaping.battery_weight * battery
     if shaping.reserve_weight:
         phi -= shaping.reserve_weight * max(0.0, shaping.battery_reserve - battery) / shaping.battery_reserve
+    if shaping.margin_weight:
+        phi -= shaping.margin_weight * max(0.0, shaping.margin_buffer - survival_margin(observation)) / shaping.margin_buffer
     altitude = min(max(float(drone["position"][2]), 0.0), shaping.altitude_cap)
     phi += shaping.altitude_weight * altitude / shaping.altitude_cap
     return phi
+
+
+def survival_margin(observation: Mapping[str, Any]) -> float:
+    """Battery left minus the battery needed to hover (speed 0) until the time limit."""
+    drone = observation["drone"]
+    hover_rate = _DRONE.battery_base_drain * (1.0 + float(drone["damage"]["body"]) * _DRONE.battery_damage_penalty)
+    return float(drone["battery"]) - hover_rate * float(observation["mission"]["remaining_time"])
 
 
 def j_now(base: DroneRescueTrainingV2Env) -> float:

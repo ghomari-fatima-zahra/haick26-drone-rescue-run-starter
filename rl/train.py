@@ -82,6 +82,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--damage-weight", type=float, default=0.5)
     p.add_argument("--altitude-weight", type=float, default=0.3)
     p.add_argument("--reserve-weight", type=float, default=0.0, help="hint cost for spending the last 15%% of battery")
+    p.add_argument("--margin-weight", type=float, default=0.0,
+                   help="hint cost when battery left < battery needed to hover until the end + margin buffer")
+    p.add_argument("--margin-buffer", type=float, default=0.08, help="survival margin below which the cost applies")
     p.add_argument("--full-route", action="store_true", help="route hint through all 6 sites (v5)")
     p.add_argument("--battery-weight", type=float, default=0.5, help="hint value per unit of battery left")
     p.add_argument("--name-bonus", type=float, default=0.1, help="bonus when the served site was the selected one")
@@ -136,6 +139,8 @@ def main() -> int:
         battery_weight=args.battery_weight,
         full_route=args.full_route,
         reserve_weight=args.reserve_weight,
+        margin_weight=args.margin_weight,
+        margin_buffer=args.margin_buffer,
         name_bonus=args.name_bonus,
     )
     first_mix = (1 / 3, 1 / 3, 1 / 3) if args.no_curriculum else curriculum_mix(0.0)
