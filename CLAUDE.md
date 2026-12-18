@@ -66,6 +66,12 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 14. Never put a hand-written pilot or rule in the submission (deleted 2026-12-18); guidance only in the training reward.
 15. rl/promote.py overwrites dist/submission.zip: package only an agent that passed the final check; v8's ZIP is kept as dist/rescue_run_v8.zip.
 
+## Status (2026-12-18 19:05): rnn1 beats v8 by far -> v9, v10 packaged
+- rnn1 fresh_select: 1.65M steps 0.3749 (z -5.6 vs v8), 3.2M steps 0.2807 (z -8.8 vs v8, z -2.9 vs 1.65M).
+- **v9** = rnn1 step 1,649,664: official sample 0.2648 (96%), ZIP dist/rescue_run_v9.zip.
+- **v10** = rnn1 step 3,216,384: fresh_check 0.2761 vs v9 0.4115 (z -4.19, 33 better / 8 worse; hard 0.425 vs 0.666), official sample 0.3490 (92%; 5000 battery, 6006 time limit) on the exact ZIP. **dist/submission.zip = v10** (recommended upload). Decide by the 600 fresh maps, not by the 25 sample maps (one failure = 0.07).
+- promote.py now writes rl2 compliance notes (rnn_notes). Next candidate must beat the current upload on fresh_select AND fresh_check (paired), then the official check on the exact ZIP.
+
 ## Status (2026-12-18 18:20): new road = recurrent agent from zero (rnn1)
 - User decision 18:10: stop polishing v8. `rl2/` (restored from git) = recurrent attention actor-critic + our recurrent PPO, now with optional training guidance `--hint v13` (rl2/env.py HINT_PRESETS = v4/v6/v13 legacy hint around tall buildings, battery 0.5; training reward only; rl2/tests.py test 6 checks the sums). promote.py packages rl2 agents (agent.py, rnn_policy.py, weights/policy.npz).
 - **rnn1 (started 18:13, 262 min, log C:/Users/DELL/rr_runs/rnn1.console.log; stop early: rr_runs/rnn1/STOP):** `.venv/Scripts/python -u rl2/ppo.py --out C:/Users/DELL/rr_runs/rnn1 --minutes 262 --workers 18 --envs-per-worker 2 --hint v13 --gamma 0.995 --lam 0.95 --lr 3e-4 --lr-end 1e-4 --curriculum-steps 6e6 --mix 0.25,0.35,0.40 --eval-sets fresh_select --eval-minutes 20 --seed 77`. ~1,330 steps/s. Paired view vs v8 per eval: `.venv/Scripts/python C:/Users/DELL/rr_runs/z_rnn.py`. Old-line milestones: 1.03 at 2.9M, 0.80 at 4.7M, 0.60 at 9.6M, 0.55 at 14M.
