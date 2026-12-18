@@ -17,6 +17,7 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 ## Working agreements
 - Never edit the official files: `rescue_run/**`, `evaluate_local.py`, `configs/**`, `agent.py` (template), `scripts/**`.
 - Our own code lives in `rl/` (our training code, written by us), `tools/` and `submission/`. Do not build on `train/` (deleted upstream) unless the organizers allow it.
+- Pure RL only: no scripted pilot, no hand-written rule in the submission, no imitation of a scripted expert (not even in checks). Rules may appear only in the training reward.
 - Before starting work each day, check for official updates: `git fetch origin && git log HEAD..origin/main`.
 - `tools/fast_sim.py` is a bit-identical, vectorized LiDAR **for training and local scoring only**. Never put it in the submission ZIP.
 - After every change, score on val: `.venv/Scripts/python tools/eval_parallel.py --agent-file submission/agent.py --seed-set val --tag <name>`. Report the table.
@@ -26,12 +27,20 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - Commit each working version as "vN: <change> | val J X".
 - Explain every change in simple English in 3 lines: the user is a beginner, and English is not their first language.
 
+## Our RL code (`rl/`)
+- `rl/env.py`: official V2 env + potential-based reward shaping (distance to the network's *selected* site, value of unserved sites, damage) + difficulty mix. Official reward still sums to -J; shaping sums to Phi(end) - Phi(start), so it cannot be farmed. Training only.
+- `rl/check_env.py`: Step 3 check (hand-made situations + random flights). No scripted pilot anywhere.
+- `rl/train.py`: SB3 PPO (MlpPolicy 256x256 Tanh, gamma 0.995, VecNormalize reward only). Curriculum easy -> all. Scores on the 30 val maps every `--eval-minutes` with the official evaluate_one; keeps `<out>/best_agent/`. Logs: config.json, progress.csv, eval.csv, train.log (compliance proof).
+- `rl/worker.py` + `rl/vec.py`: light worker processes (no torch, 1 BLAS thread) that both train and score. Free RAM is only ~2 GB on this laptop.
+- `rl/agent_template/`: the submission code (`agent.py` + `policy_numpy.py`, pure NumPy forward of the actor, then the official adapter). `rl/export.py` checks NumPy == SB3 (about 1e-8).
+- `rl/promote.py`: best agent -> `submission/` -> `dist/rescue_run_<name>.zip` -> ZIP checks -> 1 official-simulator flight.
+
 ## Commands (Windows, Git Bash)
-- Environment: `.venv/Scripts/python` (Python 3.11, numpy 2.2.6, gymnasium 1.4.0, PyYAML 6.0.2; no torch yet).
-- Train (planned): our own Stable-Baselines3 PPO script in `rl/`. It needs `torch` (CPU) and `stable-baselines3` installed in `.venv`.
-- Fallback trainer (deleted upstream): `.venv/Scripts/python -u train/ppo.py --minutes 60 --workers 16 --batch 16384 --out runs/<name> --eval-every 5`
-- Score: `.venv/Scripts/python tools/eval_parallel.py --agent-file submission/agent.py --seed-set val`
-- Package: copy the weights to `submission/best_weights/policy.npz`, then ZIP the *contents* of `submission/` (there is no `zip` command; use Python `zipfile`).
+- Environment: `.venv/Scripts/python` (Python 3.11, numpy 2.2.6, gymnasium 1.4.0, PyYAML 6.0.2, torch 2.14.1+cpu, SB3 2.9.2).
+- Check the reward: `.venv/Scripts/python rl/check_env.py`
+- Train: `.venv/Scripts/python -u rl/train.py --minutes 120 --workers 16 --eval-minutes 8 --out runs/<name>` (add `--resume runs/<old>` to continue).
+- Score any agent: `.venv/Scripts/python tools/eval_parallel.py --agent-file <folder>/agent.py --seed-set val`
+- Package: `.venv/Scripts/python rl/promote.py runs/<name>/best_agent --name vN`, then the printed official `evaluate_local.py` check on the extracted folder.
 
 ## Status
 - Best version: none yet | val J: 2.0 (included placeholder) | known problems: PPO from scratch has not learned to reach sites in 164 k steps.

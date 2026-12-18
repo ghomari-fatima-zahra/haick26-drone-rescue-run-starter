@@ -15,11 +15,14 @@ Check equivalence with:  python tools/fast_sim.py
 
 from __future__ import annotations
 
+import copy
 import math
 
 import numpy as np
 
+from rescue_run.world import collisions as _collisions
 from rescue_run.world import sensing as _sensing
+from rescue_run.world.models import WorldMap as _WorldMap
 
 _ORIGINAL_MEASURE = _sensing.LidarSensor.measure
 _STORE: dict[int, tuple[object, tuple[np.ndarray, ...]]] = {}
@@ -102,15 +105,127 @@ def fast_measure(self, world_map, position, yaw, *, max_range=None):
     return distances
 
 
+# ---------------------------------------------------------------------------------------------
+# Collision pre-filter. The official checks loop over every obstacle in pure Python. A building
+# can only touch the drone if it lies within (drone radius + margin) of the segment's bounding box.
+# We keep only those buildings (same order) and run the UNCHANGED official code on them. Buildings
+# that are filtered out could never produce a contact (the official tolerances are ~1e-6 m, far
+# below the margin), so the result is identical.
+# ---------------------------------------------------------------------------------------------
+_ORIGINAL_SEGMENT = _collisions.CollisionDetector.check_segment_collision
+_ORIGINAL_POINT = _collisions.CollisionDetector.check_collision
+_MARGIN = 0.05  # meters beyond the drone radius
+
+
+def _xyz(value) -> tuple[float, float, float]:
+    if hasattr(value, "x") and hasattr(value, "y") and hasattr(value, "z"):
+        return float(value.x), float(value.y), float(value.z)
+    return float(value[0]), float(value[1]), float(value[2])
+
+
+def _with_obstacles(world_map, keep: np.ndarray):
+    if bool(keep.all()):
+        return world_map
+    obstacles = world_map.obstacles
+    proxy = copy.copy(world_map)
+    object.__setattr__(proxy, "obstacles", tuple(obstacles[i] for i in np.flatnonzero(keep)))
+    return proxy
+
+
+def fast_check_segment_collision(self, world_map, start_position, end_position, start_yaw, end_yaw):
+    try:
+        if not isinstance(world_map, _WorldMap):
+            raise TypeError
+        x0, y0, _ = _xyz(start_position)
+        x1, y1, _ = _xyz(end_position)
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+            raise ValueError
+        bx0, bx1, by0, by1, _, _ = _obstacle_arrays(world_map)
+        m = float(self.drone_radius) + _MARGIN
+        keep = (
+            (bx1 >= min(x0, x1) - m) & (bx0 <= max(x0, x1) + m)
+            & (by1 >= min(y0, y1) - m) & (by0 <= max(y0, y1) + m)
+        )
+        world_map = _with_obstacles(world_map, keep)
+    except Exception:
+        pass  # let the official code raise its own error on bad input
+    return _ORIGINAL_SEGMENT(self, world_map, start_position, end_position, start_yaw, end_yaw)
+
+
+def fast_check_collision(self, world_map, position, yaw):
+    try:
+        if not isinstance(world_map, _WorldMap):
+            raise TypeError
+        px, py, _ = _xyz(position)
+        if not (math.isfinite(px) and math.isfinite(py)):
+            raise ValueError
+        bx0, bx1, by0, by1, _, _ = _obstacle_arrays(world_map)
+        m = float(self.drone_radius) + _MARGIN
+        keep = (bx1 >= px - m) & (bx0 <= px + m) & (by1 >= py - m) & (by0 <= py + m)
+        world_map = _with_obstacles(world_map, keep)
+    except Exception:
+        pass
+    return _ORIGINAL_POINT(self, world_map, position, yaw)
+
+
 def enable() -> None:
     _sensing.LidarSensor.measure = fast_measure
+    _collisions.CollisionDetector.check_segment_collision = fast_check_segment_collision
+    _collisions.CollisionDetector.check_collision = fast_check_collision
 
 
 def disable() -> None:
     _sensing.LidarSensor.measure = _ORIGINAL_MEASURE
+    _collisions.CollisionDetector.check_segment_collision = _ORIGINAL_SEGMENT
+    _collisions.CollisionDetector.check_collision = _ORIGINAL_POINT
 
 
 enable()
+
+
+def _flight_check(n_flights: int = 9, steps: int = 400) -> None:
+    """Fly the same random flights with the official code and with the fast code: all must match."""
+    from rescue_run.env.gym_training_v2 import DroneRescueTrainingV2Env
+
+    def fly(seed: int, difficulty: str, fast: bool) -> list:
+        (enable if fast else disable)()
+        env = DroneRescueTrainingV2Env(split="train")
+        obs, _ = env.reset(seed=0, options={"map_seed": seed, "difficulty": difficulty})
+        rng = np.random.default_rng(seed)
+        trace = [obs.copy()]
+        for _ in range(steps):
+            action = rng.uniform(-1.0, 1.0, size=10).astype(np.float32)
+            action[7] = rng.uniform(0.0, 1.0)  # fast: many collisions
+            action[9] = rng.uniform(-1.0, 0.3)  # mostly low altitude
+            obs, reward, terminated, truncated, info = env.step(action)
+            raw = env._obs
+            trace.append((obs.copy(), reward, raw["drone"]["position"], raw["drone"]["damage"],
+                          raw["drone"]["battery"], info.get("episode_status"), info.get("collision")))
+            if terminated or truncated:
+                break
+        env.close()
+        return trace
+
+    collisions = 0
+    for k, (seed, difficulty) in enumerate([(1000, "easy"), (1001, "easy"), (1002, "easy"),
+                                            (2000, "medium"), (2001, "medium"), (2002, "medium"),
+                                            (3000, "hard"), (3001, "hard"), (3002, "hard")][:n_flights]):
+        official = fly(seed, difficulty, fast=False)
+        fast = fly(seed, difficulty, fast=True)
+        same = len(official) == len(fast) and all(
+            (np.array_equal(a, b) if isinstance(a, np.ndarray) else
+             all((np.array_equal(x, y) if isinstance(x, np.ndarray) else x == y) for x, y in zip(a, b)))
+            for a, b in zip(official, fast)
+        )
+        damage = official[-1][3] if len(official) > 1 else {}
+        collisions += int(any(v > 0 for v in damage.values())) if damage else 0
+        print(f"  flight {k + 1}: map {seed} ({difficulty}), {len(official) - 1} steps, final damage "
+              f"{ {k2: round(v, 3) for k2, v in damage.items()} } -> {'identical' if same else 'DIFFERENT'}")
+        if not same:
+            enable()
+            raise SystemExit("MISMATCH: fast simulator differs from the official one")
+    enable()
+    print(f"OK: {n_flights} full flights identical with the fast simulator ({collisions} with crashes/damage)")
 
 
 def _self_check(n_maps: int = 12, n_points: int = 400) -> None:
@@ -150,3 +265,4 @@ if __name__ == "__main__":
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     _self_check()
+    _flight_check()
