@@ -26,12 +26,12 @@ import numpy as np
 import torch
 
 from rl.progressive import ColumnConfig, ProgressiveActorCritic, build_agent_dir, check_export, numpy_module, numpy_params
-from rl.train_progressive import V8_ZIP
+from rl.train_progressive import V8_NPZ as _V8_NPZ, V8_ZIP
 
 sys.path.insert(0, str(ROOT / "rl" / "agent_template"))
 import policy_numpy  # noqa: E402  (Agent v8's own NumPy forward)
 
-V8_NPZ = ROOT / "submission" / "best_weights" / "policy.npz"
+V8_NPZ = Path(_V8_NPZ)   # protected copy of the uploaded v8 weights (survives rl/promote.py)
 
 
 def make(cfg: ColumnConfig) -> ProgressiveActorCritic:

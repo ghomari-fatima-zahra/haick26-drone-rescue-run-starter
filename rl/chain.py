@@ -1,0 +1,170 @@
+"""Overnight chain of progressive training stages (pure RL, pure J-now reward, failed-map replay).
+
+    .venv/Scripts/python -u rl/chain.py --out C:/Users/DELL/rr_runs/chain --start-run C:/Users/DELL/rr_runs/pnn_h1
+
+Each stage is one rl/train_progressive.py run, chosen on the 300 fresh_select maps. It starts from the BEST
+agent so far (its checkpoint, same network, critic kept) or, for a new network size, from Agent v8 itself
+(column 2 = 0, Stage 0 identity check, critic warm-up). A stage is KEPT only if its best fresh_select J is
+lower than the best so far: a bad stage can never replace a good one. A gamma change gets a fresh critic
+(the critic's values depend on gamma); the reward never changes.
+
+At the end the best agent is compared with Agent v8, map by map (rl/compare.py), on fresh_select, on
+fresh_confirm2 (300 maps never looked at before) and on holdout2, and report.md says whether the upload rule
+holds. Nothing is packaged here: rl/promote.py replaces submission/ and dist/submission.zip (the upload file),
+so packaging is done by hand in the morning.
+Stop after the current stage: create <out>/STOP (the running stage can be stopped with <stage>/STOP).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PY = str(ROOT / ".venv" / "Scripts" / "python.exe")
+V8_REF = "C:/Users/DELL/rr_runs/agent_v8_ref"          # the uploaded v8 ZIP, extracted
+V8_SELECT_ROWS = "C:/Users/DELL/rr_runs/compare/baseline_fresh_select.json"
+
+# name, minutes, start ("best" or "v8"), and train_progressive options. hidden / gamma not given = the best's.
+STAGES = [
+    dict(name="s1_cont128", minutes=120, start="best", lr_col=6e-5, kl=0.2),
+    dict(name="s2_gru256", minutes=150, start="v8", hidden=256, gamma=1.0, lr_col=6e-5, kl=0.2),
+    dict(name="s3_gamma999", minutes=120, start="best", gamma=0.999, lr_col=6e-5, kl=0.2),
+    dict(name="s4_unfreeze", minutes=120, start="best", lr_col=4e-5, kl=0.2, lr_base=3e-6, unfreeze_after=20),
+    dict(name="s5_cont", minutes=120, start="best", lr_col=4e-5, kl=0.2),
+    dict(name="s6_polish", minutes=90, start="best", lr_col=2e-5, kl=0.3),
+]
+COMMON = ["--workers", "18", "--envs-per-worker", "2", "--eval-sets", "fresh_select", "--eval-minutes", "10",
+          "--mix", "0.25,0.35,0.40", "--replay-share", "0.3"]
+
+
+def run_best(run: Path) -> dict | None:
+    """The best fresh_select result of a train_progressive run, with what is needed to continue it."""
+    best = run / "best.json"
+    if not best.is_file() or not (run / "best.pt").is_file():
+        return None
+    cfg = json.loads((run / "config.json").read_text(encoding="utf-8"))
+    if cfg.get("eval_sets") != "fresh_select":
+        raise SystemExit(f"{run} was not chosen on fresh_select: its J cannot be compared")
+    rec = json.loads(best.read_text(encoding="utf-8"))
+    return {"run": str(run), "ckpt": str(run / "best.pt"), "agent": str(run / "best_agent"), "J": float(rec["mean_J"]),
+            "tag": rec["tag"], "hidden": int(cfg["hidden"]), "gamma": float(cfg["gamma"])}
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--start-run", type=Path, required=True, help="train_progressive run chosen on fresh_select")
+    p.add_argument("--only-final", action="store_true", help="skip training: final comparison of state.json's best")
+    args = p.parse_args()
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)  # stay awake between stages too
+    out: Path = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    state_file = out / "state.json"
+    log_file = out / "chain.log"
+
+    def log(text: str) -> None:
+        line = f"[{time.strftime('%H:%M:%S')}] {text}"
+        print(line, flush=True)
+        with log_file.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    if state_file.is_file():
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+    else:
+        start = run_best(args.start_run)
+        if start is None:
+            raise SystemExit(f"no best.json in {args.start_run}")
+        state = {"best": start, "done": [], "history": [dict(stage="start", **start, kept=True)]}
+        state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    log(f"Chain start: best so far {state['best']['J']:.4f} ({state['best']['run']} {state['best']['tag']})")
+
+    for i, st in enumerate(STAGES):
+        if args.only_final or st["name"] in state["done"]:
+            continue
+        if (out / "STOP").exists():
+            log("STOP file: no more stages")
+            break
+        best = state["best"]
+        hidden = st.get("hidden", best["hidden"])
+        gamma = st.get("gamma", best["gamma"])
+        run = out / st["name"]
+        cmd = [PY, "-u", "rl/train_progressive.py", "--out", str(run), "--minutes", str(st["minutes"]), *COMMON,
+               "--seed", str(31 + 10 * i), "--hidden", str(hidden), "--gamma", str(gamma),
+               "--lr-col", str(st["lr_col"]), "--kl-v8-coef", str(st["kl"])]
+        if st["start"] == "best":
+            if hidden != best["hidden"]:
+                raise SystemExit(f"stage {st['name']}: cannot start from a {best['hidden']}-unit network")
+            cmd += ["--init", best["ckpt"]]
+            if gamma != best["gamma"]:
+                cmd += ["--fresh-critic"]          # the critic's values depend on gamma: learn them again
+        if st.get("lr_base"):
+            cmd += ["--lr-base", str(st["lr_base"]), "--unfreeze-after", str(st.get("unfreeze_after", 0))]
+        log(f"Stage {st['name']}: {' '.join(cmd[2:])}")
+        with (out / f"{st['name']}.console.log").open("w", encoding="utf-8") as console:
+            code = subprocess.run(cmd, cwd=ROOT, stdout=console, stderr=subprocess.STDOUT).returncode
+        result = run_best(run)
+        kept = bool(code == 0 and result is not None and result["J"] < best["J"])
+        if result is None:
+            log(f"Stage {st['name']} ended with code {code} and no result: skipped")
+        else:
+            log(f"Stage {st['name']} (exit {code}): best {result['J']:.4f} at {result['tag']} vs best so far "
+                f"{best['J']:.4f} -> {'KEPT (new best)' if kept else 'not kept'}")
+            state["history"].append(dict(stage=st["name"], **result, kept=kept))
+            if kept:
+                state["best"] = result
+        state["done"].append(st["name"])
+        state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    final(state["best"], out, log)
+    return 0
+
+
+def compare(agent: str, sets: str, out: Path, load: list[str]) -> dict:
+    cmd = [PY, "rl/compare.py", "--ref", V8_REF, agent, "--sets", sets, "--procs", "18",
+           "--save", str(out / f"rows_{sets}.json")]
+    for f in load:
+        cmd += ["--load", f]
+    text = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True).stdout
+    (out / f"compare_{sets}.txt").write_text(text, encoding="utf-8")
+    line = next(l for l in text.splitlines() if l.startswith("JSON "))
+    return json.loads(line[5:])[agent]
+
+
+def final(best: dict, out: Path, log) -> None:
+    agent = best["agent"]
+    log(f"Final comparison with Agent v8: {agent} (fresh_select {best['J']:.4f})")
+    res = {"fresh_select": compare(agent, "fresh_select", out, [V8_SELECT_ROWS]),
+           "fresh_confirm2": compare(agent, "fresh_confirm2", out, []),
+           "holdout2": compare(agent, "holdout2", out, [])}
+    rule = {
+        "1 fresh_select z <= -2": res["fresh_select"]["z"] <= -2,
+        "2 fresh_confirm2 diff < 0": res["fresh_confirm2"]["diff"] < 0,
+        "3 holdout2 not worse by > 0.02": res["holdout2"]["diff"] <= 0.02,
+        "4 no errors, slowest decision < 500 ms": all(r["errors"] == 0 and r["max_act_ms"] < 500 for r in res.values()),
+    }
+    passed = all(rule.values())
+    lines = [f"# Overnight chain report ({time.strftime('%Y-%m-%d %H:%M')})", "",
+             f"Best agent: `{agent}` (chosen on fresh_select)", "",
+             "| maps | v8 J | new J | diff | z | flips worse | flips better | errors | slowest ms |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    for sets, r in res.items():
+        lines.append(f"| {sets} ({r['maps']}) | {r['ref_J']:.4f} | {r['mean_J']:.4f} | {r['diff']:+.4f} | "
+                     f"{r['z']:+.2f} | {r['flips_worse']} | {r['flips_better']} | {r['errors']} | {r['max_act_ms']:.0f} |")
+    lines += ["", "Upload rule:"] + [f"- {k}: {'yes' if v else 'NO'}" for k, v in rule.items()]
+    lines += ["", f"**Verdict: {'the new agent passes: package it with rl/promote.py' if passed else 'v8 stays the upload'}**"]
+    (out / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out / "report.json").write_text(json.dumps({"best": best, "results": res, "rule": rule, "passed": passed},
+                                                indent=2), encoding="utf-8")
+    log("Report written: " + str(out / "report.md") + (" -> PASSES the upload rule" if passed else " -> v8 stays"))
+    log("Chain done.")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

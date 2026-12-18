@@ -49,7 +49,8 @@ def eval_seeds(names: str = "val") -> list[tuple[int, str]]:
 
     pairs: list[tuple[int, str]] = []
     for name in (n.strip() for n in names.split(",")):
-        own = {"holdout": HOLDOUT, "holdout2": HOLDOUT2, "fresh_select": FRESH_SELECT, "fresh_confirm": FRESH_CONFIRM}
+        own = {"holdout": HOLDOUT, "holdout2": HOLDOUT2, "fresh_select": FRESH_SELECT, "fresh_confirm": FRESH_CONFIRM,
+               "fresh_confirm2": FRESH_CONFIRM2}
         pairs += own[name] if name in own else ev.public_seeds(name)
     return pairs
 
@@ -94,6 +95,9 @@ FRESH_SELECT = ([(40000 + i, "easy") for i in range(100)] + [(41000 + i, "medium
                 + [(42000 + i, "hard") for i in range(100)])
 FRESH_CONFIRM = ([(50000 + i, "easy") for i in range(100)] + [(51000 + i, "medium") for i in range(100)]
                  + [(52000 + i, "hard") for i in range(100)])
+# A second one-time confirmation set (overnight chain, rl/chain.py), never looked at before its final check.
+FRESH_CONFIRM2 = ([(60000 + i, "easy") for i in range(100)] + [(61000 + i, "medium") for i in range(100)]
+                  + [(62000 + i, "hard") for i in range(100)])
 
 
 # ---- detailed scoring (rl/train_progressive.py) -----------------------------------------------------------
