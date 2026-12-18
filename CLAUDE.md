@@ -49,6 +49,28 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - Score any agent: `.venv/Scripts/python tools/eval_parallel.py --agent-file <folder>/agent.py --seed-set val`
 - Package: `.venv/Scripts/python rl/promote.py runs/<name>/best_agent --name vN`, then the printed official `evaluate_local.py` check on the extracted folder.
 
+## Lessons: mistakes made, never repeat (2026-12-18)
+1. Changing the reward (or gamma) and resuming with the old critic breaks learning (v8, v9 runs): new reward = new run or fresh critic.
+2. A hint that is a prize at the END (legacy Phi) must not over-value optional sites: v7's 0.25 + 0.1 name bonus cut feasibility 88% -> 73%. Keep optional site value <= 0.1 and watch feasibility.
+3. gamma = 1 learns far too slowly from zero (v12: 1.70 vs 1.22 at 2M steps). Use gamma 0.995 from zero.
+4. gamma < 1 makes a battery death 40 s later look cheap: pay battery use at once (battery hint 0.5) and watch battery fails.
+5. Straight-line route hints punish going around tall buildings: measure routes around buildings >= 24 m (geodesic).
+6. Full-route hint (all optional sites) made the drone chase optional sites and miss mandatory ones (v5).
+7. Fine-tuning a converged policy random-walks it (ft8, v11, pnn_*, bold chain stage 0.5545 -> 0.608): small steps do nothing, big steps hurt.
+8. Choosing the best of many scores on the SAME maps includes luck (pnn_h1: -0.034 on fresh_select, +0.002 on fresh_confirm). Pick on fresh_select, confirm the top checkpoints on fresh_check, use a final set ONCE.
+9. Never choose by training reward; never compare runs on 115 maps (+-0.045 noise).
+10. Big batches per update slowed learning 2.4x (v10). From zero: ~9k samples per update.
+11. Windows sleep (v10 lost 3 h) and battery power (CPU at ~60%, half speed): stay awake in code, charger in, check BatteryStatus = 2.
+12. Run folders outside OneDrive (sync made training 3x slower).
+13. Restarting a run with the same seed repeats it; and many restarts waste hours (chain launched 4 times on 2026-12-18): decide the plan, then let it run unless a written rule triggers.
+14. Never put a hand-written pilot or rule in the submission (deleted 2026-12-18); guidance only in the training reward.
+15. rl/promote.py overwrites dist/submission.zip: package only an agent that passed the final check; v8's ZIP is kept as dist/rescue_run_v8.zip.
+
+## Status (2026-12-18 18:20): new road = recurrent agent from zero (rnn1)
+- User decision 18:10: stop polishing v8. `rl2/` (restored from git) = recurrent attention actor-critic + our recurrent PPO, now with optional training guidance `--hint v13` (rl2/env.py HINT_PRESETS = v4/v6/v13 legacy hint around tall buildings, battery 0.5; training reward only; rl2/tests.py test 6 checks the sums). promote.py packages rl2 agents (agent.py, rnn_policy.py, weights/policy.npz).
+- **rnn1 (started 18:13, 262 min, log C:/Users/DELL/rr_runs/rnn1.console.log; stop early: rr_runs/rnn1/STOP):** `.venv/Scripts/python -u rl2/ppo.py --out C:/Users/DELL/rr_runs/rnn1 --minutes 262 --workers 18 --envs-per-worker 2 --hint v13 --gamma 0.995 --lam 0.95 --lr 3e-4 --lr-end 1e-4 --curriculum-steps 6e6 --mix 0.25,0.35,0.40 --eval-sets fresh_select --eval-minutes 20 --seed 77`. ~1,330 steps/s. Paired view vs v8 per eval: `.venv/Scripts/python C:/Users/DELL/rr_runs/z_rnn.py`. Old-line milestones: 1.03 at 2.9M, 0.80 at 4.7M, 0.60 at 9.6M, 0.55 at 14M.
+- Plan for the end (~22:35): top 3 rnn1 checkpoints on fresh_check (rl/compare.py), then the winner vs v8 on fresh_select (z), fresh_confirm2 (first use), holdout2; package as v9 only if the upload rule passes; the user uploads before 00:00.
+
 ## Status (2026-12-18 15:35): fair ruler + overnight chain
 - **Fair ruler (use it, not the 115 maps):** `fresh_select` (seeds 40000-40099 easy / 41000- medium / 42000- hard, 300 maps) chooses checkpoints; `fresh_confirm` (5xxxx) and `fresh_confirm2` (6xxxx) are one-time final checks (fresh_confirm is still UNUSED). `rl/compare.py --ref C:/Users/DELL/rr_runs/agent_v8_ref <agents> --sets <set>` = paired test (diff, SE, z, flips). v8 reference = the uploaded ZIP extracted to `rr_runs/agent_v8_ref`; its fresh_select rows: `rr_runs/compare/baseline_fresh_select.json`. One 115-map score is noise +-0.045; v8 was a lucky pick there.
 - **fresh_select (300 maps):** v8 0.5881 (83% feasible); pnn_e_full last 0.5659 (z -1.01); pnn_b_ff last 0.5866 (z -0.08); **pnn_h1 best 0.5545 (z -1.34, 15 maps worse / 22 better)**: better than v8 but not proven (upload rule needs z <= -2), so **v8 stays the upload**.
