@@ -47,7 +47,7 @@ def eval_seeds(names: str = "val") -> list[tuple[int, str]]:
 
     pairs: list[tuple[int, str]] = []
     for name in (n.strip() for n in names.split(",")):
-        pairs += HOLDOUT if name == "holdout" else ev.public_seeds(name)
+        pairs += HOLDOUT if name == "holdout" else HOLDOUT2 if name == "holdout2" else ev.public_seeds(name)
     return pairs
 
 
@@ -81,3 +81,6 @@ def summarize(rows: list[dict]) -> dict:
         statuses[r["status"]] = statuses.get(r["status"], 0) + 1
     summary["statuses"] = statuses
     return summary
+# A second held-out set, never used for training or for choosing checkpoints: final confirmation only.
+HOLDOUT2 = ([(30000 + i, "easy") for i in range(20)] + [(31000 + i, "medium") for i in range(20)]
+            + [(32000 + i, "hard") for i in range(20)])

@@ -43,10 +43,13 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - Score any agent: `.venv/Scripts/python tools/eval_parallel.py --agent-file <folder>/agent.py --seed-set val`
 - Package: `.venv/Scripts/python rl/promote.py runs/<name>/best_agent --name vN`, then the printed official `evaluate_local.py` check on the extracted folder.
 
-## Status
-- Submitted v1 (runs/v2 step 2,203,856): official sample J 1.928, 0/25 feasible. The user reported a bad board score.
-- Diagnosis (rl/diagnose.py, 03:20): v1/v2 flew at 1 m/s, 0.1 m altitude, served the nearest site, then stalled; half the battery unused. Cause: the official training reward pays the infeasible penalty as one lump at the end (hidden by the discount) while crashes cost at once -> "never move, never crash". Ground level is also the worst altitude (every building blocks it).
-- Facts: altitude is clamped to 0-25 m with no penalty; holding climb at the ceiling costs no battery (tested); climbing 5 -> 25 m costs about 0.2 battery. Buildings taller than 25 m: 15% easy, 26% medium, 41% hard. Feasible = both mandatory served + no hard failure (TIME_LIMIT is fine).
-- v3 (started 03:23, runs/v3): fresh PPO, J-now reward + new hint + generated maps + 115 inputs, gamma 0.995, curriculum, 120 min.
-- Speed lessons: one BLAS thread per process (OMP/OPENBLAS_NUM_THREADS=1) gave 4x; 2 envs per worker gave 2.6x (Windows pipes are slow); the collision pre-filter is exact (identical flights).
-- Open questions for organizers: deadline and time zone, submissions per day, whether the 50 s limit includes simulator time, whether the deleted `train/` kit may still be used.
+## Status (2026-12-18 06:55)
+- Board (photo): score ~ 100 x (2 - J) / 2; top teams 91-92 (J ~0.16); our v1 got 1.3. Deadline: user says "still far" (unknown time).
+- Upload now: `dist/submission.zip` = **v6** (rr_runs/v6 step 11,401,056): val+sample J 0.595, official sample 0.476 (92% feasible), holdout 0.754, holdout2 0.687 (77%).
+- Run folders are now OUTSIDE OneDrive: `C:/Users/DELL/rr_runs/` (OneDrive sync slowed training 3x; its sync process was stopped at the user's request).
+- What worked: J-now reward; altitude hint (flies at ~24 m); battery hint 0.5 (stopped battery waste); v6 = lr 1e-4, n_steps 512, batch 2048 (steady, from 0.97 to 0.56 on 55 maps in 85 min).
+- What failed: full-route hint (v5 run): chased optional sites, mandatory fell; acting with sampled noise: no real gain.
+- Gap to the top: feasibility 77-92% (need ~100%), only ~2.5/6 sites served (coverage = 40% of J), slow (~5 m/s).
+- v7 (started 06:43, rr_runs/v7): from v6 best, optional_per_meter 0.004, optional_site_value 0.25, battery 0.25; selects on 115 maps (val, sample, holdout). Early: 3.8/6 sites, 86% feasible.
+- Selection: holdout (seeds 20000-22019) and holdout2 (30000-32019) are our own generated maps; holdout2 is for final confirmation only. `rl/score.py <agent_dirs> --sets holdout2`.
+- Open questions for organizers: deadline and time zone, submissions per day, whether the deleted `train/` kit may still be used.

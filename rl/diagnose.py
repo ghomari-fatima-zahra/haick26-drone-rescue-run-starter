@@ -28,7 +28,7 @@ from rescue_run.env.gym_training_v2 import DroneRescueTrainingV2Env  # noqa: E40
 from policy_numpy import OFFICIAL_INPUTS, extra_features, input_size, load_params, policy_action  # noqa: E402
 
 DIFF = {9000: "easy", 9100: "medium", 9200: "hard", 1000: "easy", 2000: "medium", 3000: "hard",
-        4000: "easy", 5000: "medium", 6000: "hard", 20000: "easy", 21000: "medium", 22000: "hard"}
+        4000: "easy", 5000: "medium", 6000: "hard", 20000: "easy", 21000: "medium", 22000: "hard", 30000: "easy", 31000: "medium", 32000: "hard"}
 
 
 def difficulty_of(seed: int) -> str:
