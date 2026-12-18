@@ -7,6 +7,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT); sys.path.insert(0, os.path.join(ROOT, "train"))
 from nnpolicy import *
 
+def _worker_init(fast_sim):
+    """Runs once in every rollout process (and in the main process for evaluation)."""
+    if fast_sim:
+        import tools.fast_sim  # noqa: F401  bit-identical vectorized LiDAR, training only
+
 GAMMA, LAM = 0.997, 0.95
 REW_SCALE = 5.0
 
@@ -167,7 +172,9 @@ def main():
     ap.add_argument("--lr", type=float, default=3e-4); ap.add_argument("--shape", type=float, default=0.05)
     ap.add_argument("--eval-every", type=int, default=0, help="iterations between val evals (0=only at end)")
     ap.add_argument("--hidden", type=int, default=256); ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--no-fast-sim", action="store_true", help="use the slow official LiDAR code")
     a = ap.parse_args()
+    _worker_init(not a.no_fast_sim)
     os.makedirs(a.out, exist_ok=True); ck = os.path.join(a.out, "ckpt.pkl")
     best_path = os.path.join(a.out, "best.npz")
     best_meta_path = os.path.join(a.out, "best.json")
@@ -183,7 +190,9 @@ def main():
         best_meta = None; best_key = (float("inf"), 0.0)
     pool = None
     if a.workers > 1:
-        import multiprocessing as mp; pool = mp.get_context("fork").Pool(a.workers)
+        import multiprocessing as mp
+        method = "fork" if "fork" in mp.get_all_start_methods() else "spawn"  # Windows has no fork
+        pool = mp.get_context(method).Pool(a.workers, initializer=_worker_init, initargs=(not a.no_fast_sim,))
     t0 = time.time()
     def within_budget():
         if a.total_steps is not None:
