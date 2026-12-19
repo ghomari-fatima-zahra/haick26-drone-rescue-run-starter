@@ -83,6 +83,7 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - **rnn3 queued (rr_runs/launch_rnn3.sh, starts when rnn2 prints Done, ~01:40):** same recipe as rnn1 from zero + `--hidden 256` (1.07M params, 559k in the actor; NumPy export check OK) + mix 0.20,0.30,0.50, lr 3e-4 -> 5e-5, 420 min, seed 91, out C:/Users/DELL/rr_runs/rnn3. Same keep rule vs v12.
 - rnn2 ended 02:05 (no gain over v12). rnn3 (GRU 256 from zero, started 02:07): near-misses vs v12 on fresh_check: 11.39M -0.0195, 12.62M -0.0035, 13.82M -0.0098.
 - **v13** = rnn3 step 17,482,752 (06:55): fresh_select 0.1655 (vs v12 -0.048, z -3.09; 299/300 SUCCESS), fresh_check 0.1861 vs v12 0.2163 (-0.030, z -1.76, 7 better / 3 worse; hard 0.235), official sample 0.2061 on the exact ZIP (24/25; map 5000 BATTERY_DEPLETED 1.25; the other 24 maps ~0.163). ZIP 2.0 MB, slowest act 10 ms. **dist/submission.zip = v13.**
+- Board (user, 2026-12-19 07:10): v13 0.1827 (90.86, 6/6 feasible); team best so far 91.63 (J ~0.167, an earlier upload, likely v12). A leader shows J 0.1236 (93.8): below v13's best single flight (0.130 on 300 maps), so it needs cheaper flights (lower altitude / battery), i.e. rnn4.
 - promote.py now writes rl2 compliance notes (rnn_notes). Next candidate must beat the current upload on fresh_select AND fresh_check (paired), then the official check on the exact ZIP.
 
 ## Status (2026-12-18 18:20): new road = recurrent agent from zero (rnn1)
