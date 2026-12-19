@@ -20,7 +20,7 @@ rule in this submission, and no imitation of any scripted pilot.
 - PPO: gamma 0.995, GAE lambda 0.95, clip 0.2, learning rate 0.0003 -> 5e-05, 4 epochs, sequences of 32 steps.
 - Checkpoints were scored on 300 fresh maps (`fresh_select`) with the official
   evaluate_one and scorer.
-- This checkpoint: step_0017482752 after 17,482,752 training steps; mean J 0.1655, feasible 100%.
+- This checkpoint: step_0018035712 after 18,035,712 training steps; mean J 0.1674, feasible 100%.
 
 Training code and full logs (config, progress, evaluations) are kept by the team and can be
 shared with the organizers on request.
