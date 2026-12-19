@@ -57,7 +57,11 @@ INPUTS = OBSERVATION_DIM + EXTRA_INPUTS
 # The proven v4/v6/v13 guidance (rl/env.py Shaping): tour 0.004/m around tall buildings, nearest optional
 # 0.001/m, 0.1 per optional site, battery 0.5, damage 0.5, altitude 0.3, name bonus 0.1.
 HINT_PRESETS = {"v13": dict(per_meter=0.004, optional_per_meter=0.001, optional_site_value=0.1, battery_weight=0.5,
-                            damage_weight=0.5, altitude_weight=0.3, name_bonus=0.1, geodesic=True)}
+                            damage_weight=0.5, altitude_weight=0.3, name_bonus=0.1, geodesic=True),
+                # "low": v13 with a weaker push to fly high (altitude 0.3 -> 0.1): climbing to ~22 m costs ~0.17
+                # battery (~0.026 J); the official J then decides how high it is worth flying.
+                "low": dict(per_meter=0.004, optional_per_meter=0.001, optional_site_value=0.1, battery_weight=0.5,
+                            damage_weight=0.5, altitude_weight=0.1, name_bonus=0.1, geodesic=True)}
 
 
 def j_now(base: DroneRescueTrainingV2Env) -> float:

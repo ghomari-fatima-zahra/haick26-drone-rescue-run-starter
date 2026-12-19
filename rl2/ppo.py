@@ -50,7 +50,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--torch-threads", type=int, default=6)
     # reward and maps
     p.add_argument("--reward", choices=("jnow", "official"), default="jnow")
-    p.add_argument("--hint", choices=("none", "v13"), default="none",
+    p.add_argument("--hint", choices=("none", "v13", "low"), default="none",
                    help="training guidance in the reward (rl2/env.py HINT_PRESETS); the submission stays pure")
     p.add_argument("--official-share", type=float, default=0.25)
     p.add_argument("--curriculum-steps", type=float, default=6e6,

@@ -15,6 +15,7 @@ Random actions are used only as test inputs; nothing here flies the drone by a r
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -52,7 +53,7 @@ def test_reward_sums(episodes: int = 4) -> None:
     sys.path.insert(0, str(ROOT / "rl" / "agent_template"))
     import policy_numpy
 
-    params = policy_numpy.load_params(ROOT / "submission" / "best_weights" / "policy.npz")
+    params = policy_numpy.load_params(Path(os.environ.get("RR_RUNS", "C:/Users/DELL/rr_runs")) / "agent_v8_ref" / "best_weights" / "policy.npz")
     for mode, offset in (("jnow", 2.0), ("official", 0.0)):
         for ep, (seed, difficulty) in enumerate(((1000, "easy"), (2003, "medium"), (3007, "hard"))):
             env = make_env(rank=ep, seed=7, reward_mode=mode)
@@ -157,7 +158,7 @@ def test_export_and_official_eval() -> None:
     print("5. evaluation path OK")
 
 
-def test_hint_sums() -> None:
+def test_hint_sums(preset: str = "v13") -> None:
     """With the v13 guidance, a flight's reward sums to exactly (2 - J) + Phi(end) - Phi(start) + name bonuses
     (legacy potential hint, distances around tall buildings), on official maps flown by v8 (a learned policy,
     test input only) and on random-action flights."""
@@ -167,10 +168,11 @@ def test_hint_sums() -> None:
     sys.path.insert(0, str(ROOT / "rl" / "agent_template"))
     import policy_numpy
 
-    params = policy_numpy.load_params(ROOT / "submission" / "best_weights" / "policy.npz")
+    v8 = Path(os.environ.get("RR_RUNS", "C:/Users/DELL/rr_runs")) / "agent_v8_ref" / "best_weights" / "policy.npz"
+    params = policy_numpy.load_params(v8)   # Agent v8 (the old upload), kept outside submission/
     rng = np.random.default_rng(5)
     for ep, (seed, difficulty, pilot) in enumerate(((1000, "easy", "v8"), (3007, "hard", "v8"), (2003, "medium", "random"))):
-        env = make_env(rank=ep, seed=7, hint=HINT_PRESETS["v13"])
+        env = make_env(rank=ep, seed=7, hint=HINT_PRESETS[preset])
         obs, _ = env.reset(options={"map_seed": seed, "difficulty": difficulty})
         assert env._geo is not None, "geodesic map missing"
         phi_start = env._phi
@@ -186,7 +188,7 @@ def test_hint_sums() -> None:
         assert abs(info["hint"] - (total - (2.0 - info["J"]))) < 1e-6
         print(f"  hint {pilot} flight {seed}: return {total:+.4f} = (2 - J {info['J']:.4f}) + hint {info['hint']:+.4f} "
               f"| {info['status']}, sites {info['served']}, named {info['named']}")
-    print("6. guided reward sums OK")
+    print(f"6. guided reward sums OK ({preset})")
 
 
 if __name__ == "__main__":
@@ -196,4 +198,5 @@ if __name__ == "__main__":
     test_export_and_official_eval()
     test_reward_sums()
     test_hint_sums()
+    test_hint_sums("low")
     print("ALL CHECKS PASSED")
