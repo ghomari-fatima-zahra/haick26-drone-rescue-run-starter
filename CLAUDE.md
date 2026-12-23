@@ -27,7 +27,7 @@ Priority: no rule violation > both mandatory sites served (feasible) > no destru
 - Keep training logs and code as proof that the policy is learned (organizer compliance review).
 - Commit each working version as "vN: <change> | val J X".
 - **Standing rule (user, 2026-12-18): never add a "Co-Authored-By: Claude" line or any other Claude attribution to git commit messages (or PR descriptions).**
-- Git remote `origin` = the user's fork https://github.com/ghomari-fatima-zahra/haick26-drone-rescue-run-starter (PRIVATE since 2026-12-18); the final solution is merged into `main` (2026-12-23).
+- Git remote `origin` = the user's fork https://github.com/ghomari-fatima-zahra/haick26-drone-rescue-run-starter (PRIVATE 2026-12-18, PUBLIC again since 2026-12-23 at the user's request); the final solution is merged into `main` (2026-12-23).
 - Explain every change in simple English in 3 lines: the user is a beginner, and English is not their first language.
 
 ## Our RL code (`rl/`)
